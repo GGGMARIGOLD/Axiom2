@@ -12,7 +12,7 @@ A short-video website in the style of TikTok, built for desktop browsers. People
 
 - **Feed:** For You and Following feeds. Scroll with the mouse wheel or arrow keys. Click to pause, double-click to like.
 - **Your Channel:** profile photo and banner (cropped in the browser), display name, bio, website, location and a channel colour.
-- **Verification:** gold checkmark = verified personal account, blue checkmark = verified business account. It shows next to the display name on channels and next to the @username on videos and comments. Users request it in Settings; admins approve it.
+- **Verification:** blue checkmark = verified personal account, gold checkmark = verified business account. It shows next to the display name on channels and next to the @username on videos and comments. Users request it in Settings; admins approve it.
 - **Accounts:** sign up, sign in, sign out, change your password (with a strength meter), see every device you're signed in on and sign them out, and delete your account.
 - **Inbox:** notifications when people like or comment on your videos or follow you, with an unread badge.
 - **Videos:** upload MP4, MOV (phone videos), M4V, WebM or MKV up to 100 MB with a progress bar. With ffmpeg installed, every upload is converted to a web-friendly MP4, cleaned of location/camera metadata, and given a poster image. Each video gets its own share link. You can delete your own videos.

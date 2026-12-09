@@ -22,7 +22,7 @@
   const avatar = (name, size = '', url = '') => (url
     ? `<img class="av ${size}" src="${esc(url)}" alt="" loading="lazy">`
     : `<span class="av ${size} ${hue(name)}" aria-hidden="true">${esc(String(name || '?')[0])}</span>`);
-  // Gold checkmark = verified personal account, blue = verified business account.
+  // Blue checkmark = verified personal account, gold = verified business account.
   const check = (kind) => (kind === 'personal' || kind === 'business'
     ? `<img class="vf" src="/badge-${kind}.png" alt="Verified ${kind} account" title="Verified ${kind} account">`
     : '');
@@ -770,9 +770,9 @@
     try { p = await api('/api/me/profile'); } catch (err) { fail(err); return; }
     const req = p.request;
     const verifyBox = p.verified
-      ? `<p class="vf-line">${check(p.verified)} Your channel has a <b>${p.verified === 'business' ? 'blue business' : 'gold personal'}</b> checkmark.</p>`
+      ? `<p class="vf-line">${check(p.verified)} Your channel has a <b>${p.verified === 'business' ? 'gold business' : 'blue personal'}</b> checkmark.</p>`
       : req && req.status === 'open'
-        ? `<p class="vf-line">Your request for a <b>${req.kind === 'business' ? 'blue business' : 'gold personal'}</b> checkmark is waiting for review.</p><button class="btn ghost small" id="cancelVf">Cancel request</button>`
+        ? `<p class="vf-line">Your request for a <b>${req.kind === 'business' ? 'gold business' : 'blue personal'}</b> checkmark is waiting for review.</p><button class="btn ghost small" id="cancelVf">Cancel request</button>`
         : '';
     const canRequest = !(req && req.status === 'open');
     view.innerHTML = `<div class="page"><h1>Settings</h1><div class="form-col wide">
@@ -794,7 +794,7 @@
 
       <h2>Verification</h2>
       <div class="card">
-        <div class="vf-legend"><span>${check('personal')} <b>Gold</b>: verified personal account</span><span>${check('business')} <b>Blue</b>: verified business account</span></div>
+        <div class="vf-legend"><span>${check('personal')} <b>Blue</b>: verified personal account</span><span>${check('business')} <b>Gold</b>: verified business account</span></div>
         ${verifyBox}
         ${canRequest ? `<form id="vfForm"><p class="muted">${p.verified ? 'Need the other kind? ' : ''}Ask the Axiom team to verify that this channel is really you or your business.</p>
           <div class="vf-kinds">
@@ -1004,7 +1004,7 @@
         const locked = self || u.owner;
         return `<tr><td><a class="person-cell" href="#/@${esc(u.username)}">${avatar(u.display_name, 'sm', u.avatar)}<span><b>${esc(u.display_name)}${check(u.verified)}</b><br><small class="muted">@${esc(u.username)}</small></span></a></td>
           <td>${esc(u.email)}</td><td class="nowrap">${date(u.created_at)}</td><td class="nowrap">${u.last_login ? ago(u.last_login) : '—'}</td><td class="num">${u.videos}</td>
-          <td><select data-verify="${u.id}" aria-label="Checkmark for @${esc(u.username)}"><option value="" ${!u.verified ? 'selected' : ''}>None</option><option value="personal" ${u.verified === 'personal' ? 'selected' : ''}>Gold · personal</option><option value="business" ${u.verified === 'business' ? 'selected' : ''}>Blue · business</option></select></td>
+          <td><select data-verify="${u.id}" aria-label="Checkmark for @${esc(u.username)}"><option value="" ${!u.verified ? 'selected' : ''}>None</option><option value="personal" ${u.verified === 'personal' ? 'selected' : ''}>Blue · personal</option><option value="business" ${u.verified === 'business' ? 'selected' : ''}>Gold · business</option></select></td>
           <td><select data-role="${u.id}" ${locked ? `disabled title="${u.owner ? 'The site owner is always an admin' : 'You can\'t change your own role'}"` : ''} aria-label="Role for @${esc(u.username)}"><option value="user" ${u.role === 'user' ? 'selected' : ''}>User</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></td>
           <td>${u.owner ? '<span class="pill own">Owner</span>' : u.banned ? '<span class="pill bad">Suspended</span>' : '<span class="pill ok">Active</span>'}</td>
           <td><div class="btns">${self ? '<span class="muted">You</span>' : u.owner ? '<span class="muted">Protected</span>' : `<button class="btn small ${u.banned ? 'ghost' : 'danger'}" data-ban="${u.id}" data-to="${u.banned ? 0 : 1}" data-name="${esc(u.username)}">${u.banned ? 'Restore' : 'Suspend'}</button>`}</div></td></tr>`;
@@ -1057,10 +1057,10 @@
   async function adminVerifications(box, status) {
     const { requests } = await api('/api/admin/verifications?status=' + status);
     box.innerHTML = `<div class="toolbar">${['open', 'approved', 'denied'].map((x) => `<button class="chip ${x === status ? 'on' : ''}" data-vs="${x}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}
-      <span class="muted">Check who they are before approving. Gold = personal, blue = business.</span></div>
+      <span class="muted">Check who they are before approving. Blue = personal, gold = business.</span></div>
       <div class="vf-list">${requests.map((r) => `<div class="card vf-req">
         <div class="vf-req-head"><a class="person-cell" href="#/@${esc(r.user.username)}">${avatar(r.user.display_name, 'md', r.user.avatar)}<span><b>${esc(r.user.display_name)}${check(r.user.verified)}</b><br><small class="muted">@${esc(r.user.username)} · ${esc(r.user.email)}</small></span></a>
-          <span class="pill ${r.kind === 'business' ? 'adm' : 'gold'}">${check(r.kind)} ${r.kind === 'business' ? 'Business' : 'Personal'}</span></div>
+          <span class="pill ${r.kind === 'business' ? 'gold' : 'adm'}">${check(r.kind)} ${r.kind === 'business' ? 'Business' : 'Personal'}</span></div>
         <p class="vf-note">${esc(r.note)}</p>
         <small class="muted">Joined ${date(r.user.joined)} · ${fmt(r.user.followers)} followers · ${r.user.videos} videos · asked ${ago(r.created_at)}</small>
         ${status === 'open' ? `<div class="row-btns"><button class="btn ghost small" data-vdec="deny" data-rid="${r.id}">Deny</button><button class="btn small" data-vdec="approve" data-rid="${r.id}">Approve</button></div>` : ''}
@@ -1091,7 +1091,7 @@
 
   async function adminAudit(box) {
     const { entries } = await api('/api/admin/audit');
-    const label = { verify_personal: 'Gave gold checkmark', verify_business: 'Gave blue checkmark', unverify: 'Removed checkmark', deny_verification: 'Denied verification', suspend_user: 'Suspended', restore_user: 'Restored', set_role_admin: 'Made admin', set_role_user: 'Removed admin', delete_video: 'Deleted video', delete_comment: 'Deleted comment', report_dismissed: 'Dismissed', report_actioned: 'Actioned', report_open: 'Reopened' };
+    const label = { verify_personal: 'Gave blue checkmark', verify_business: 'Gave gold checkmark', unverify: 'Removed checkmark', deny_verification: 'Denied verification', suspend_user: 'Suspended', restore_user: 'Restored', set_role_admin: 'Made admin', set_role_user: 'Removed admin', delete_video: 'Deleted video', delete_comment: 'Deleted comment', report_dismissed: 'Dismissed', report_actioned: 'Actioned', report_open: 'Reopened' };
     box.innerHTML = `<p class="muted">Every admin action is recorded here and can't be edited from the site.</p>
       <div class="tbl-wrap"><table><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th></tr></thead><tbody>
       ${entries.map((a) => `<tr><td class="nowrap">${new Date(a.created_at * 1000).toLocaleString()}</td><td>@${esc(a.admin)}</td><td>${esc(label[a.action] || a.action)}</td><td>${esc(a.target)}</td></tr>`).join('')
