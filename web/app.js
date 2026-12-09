@@ -24,7 +24,7 @@
     : `<span class="av ${size} ${hue(name)}" aria-hidden="true">${esc(String(name || '?')[0])}</span>`);
   // Blue checkmark = verified personal account, gold = verified business account.
   const check = (kind) => (kind === 'personal' || kind === 'business'
-    ? `<svg class="vf vf-${kind}" viewBox="0 0 24 24" role="img" aria-label="Verified ${kind} account"><title>Verified ${kind} account</title><path d="M12 1.5l2.4 1.8 3-.2.9 2.9 2.5 1.7-.9 2.9.9 2.9-2.5 1.7-.9 2.9-3-.2L12 22.5l-2.4-1.8-3 .2-.9-2.9-2.5-1.7.9-2.9-.9-2.9 2.5-1.7.9-2.9 3 .2z"/><path class="tick" d="M10.6 15.6 7.3 12.3l1.4-1.4 1.9 1.9 4.7-4.7 1.4 1.4z"/></svg>`
+    ? `<img class="vf" src="/badge-${kind}.png" alt="Verified ${kind} account" title="Verified ${kind} account">`
     : '');
   const richText = (s) => esc(s)
     .replace(/#([A-Za-z0-9_]{1,40})/g, '<a class="tag" href="#/discover?tag=$1">#$1</a>')

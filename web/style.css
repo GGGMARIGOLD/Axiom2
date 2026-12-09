@@ -302,13 +302,9 @@ td select { background: var(--bg); border: 1px solid var(--line); border-radius:
 .card > h2:first-child { margin-top: 0; }
 
 /* ---------- verification checkmarks: blue = personal, gold = business ---------- */
-.vf { width: 1em; height: 1em; vertical-align: -0.14em; margin-left: .25em; flex: none; }
-.vf .tick { fill: #fff; }
-.vf-personal { color: #1a7cff; }
-.vf-business { color: #f5b301; }
-.vf-business .tick { fill: #1a1200; }
-h1 .vf { width: .8em; height: .8em; vertical-align: -0.05em; }
-.player .info .vf { filter: drop-shadow(0 1px 2px #0008); }
+.vf { display: inline-block; width: 1.05em; height: 1.05em; vertical-align: -0.17em; margin-left: .28em; flex: none; }
+h1 .vf { width: .78em; height: .78em; vertical-align: -0.06em; }
+.player .info .vf { filter: drop-shadow(0 1px 2px #0009); }
 .pill.gold { background: #f5b30126; color: #f5c84a; }
 .pill .vf { margin: 0 2px 0 0; }
 
@@ -382,3 +378,6 @@ fieldset.field { border: 0; padding: 0; margin: 0 0 14px; }
 .player { max-height: 100%; }
 img.av { border-radius: 50%; box-shadow: 0 0 0 1px var(--line); }
 .prof-head.with-banner > .av.lg { box-shadow: 0 0 0 5px var(--bg), 0 0 0 6px var(--line); border: 0; }
+
+/* channel header sits above the banner so the profile photo overlaps it instead of hiding behind it */
+.prof-head.with-banner { position: relative; z-index: 1; }
