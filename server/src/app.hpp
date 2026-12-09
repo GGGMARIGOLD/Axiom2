@@ -27,6 +27,9 @@ struct Config {
   bool trust_proxy = false;      // honour X-Forwarded-For / X-Forwarded-Host
   std::size_t max_upload_mb = 100;
   int session_days = 14;
+  // This account is always an admin: it can't be demoted, suspended or deleted,
+  // and the username can only be registered with the setup code printed at startup.
+  std::string owner = "marigold";
 
   std::string cookie_name() const { return secure_cookies ? "__Host-axiom_session" : "axiom_session"; }
   std::string media_dir() const { return data_dir + "/media"; }
@@ -52,6 +55,7 @@ struct App {
   Config cfg;
   Db db;
   RateLimiter limiter;
+  std::string owner_code;  // one-time code to claim the owner username; empty once claimed
   App(Config c, const std::string& db_path) : cfg(std::move(c)), db(db_path) {}
 };
 
@@ -88,11 +92,19 @@ std::string clean_text(const std::string& s, std::size_t max_chars, bool allow_n
 std::size_t utf8_length(const std::string& s);
 bool valid_username(const std::string& s);
 bool valid_email(const std::string& s);
+// Returns an error message if the password is too weak, or "" if it's acceptable.
+std::string password_problem(const std::string& pw, const std::string& username, const std::string& email);
+
+// ---- notifications ----
+void notify(App& app, int64_t user_id, int64_t actor_id, const std::string& type, int64_t video_id,
+            const std::string& text = "");
+void unnotify(App& app, int64_t user_id, int64_t actor_id, const std::string& type, int64_t video_id);
 
 // ---- routes ----
 void register_auth_routes(httplib::Server& svr, App& app);
 void register_api_routes(httplib::Server& svr, App& app);
 void register_admin_routes(httplib::Server& svr, App& app);
+void register_account_routes(httplib::Server& svr, App& app);
 void audit(App& app, int64_t admin_id, const std::string& action, const std::string& target);
 
 }  // namespace axiom

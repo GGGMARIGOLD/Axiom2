@@ -74,7 +74,7 @@ void register_admin_routes(httplib::Server& svr, App& app) {
     q.bt(1, pat);
     json arr = json::array();
     while (q.step())
-      arr.push_back({{"id", q.i(0)},       {"username", q.t(1)}, {"email", q.t(2)},
+      arr.push_back({{"id", q.i(0)},       {"username", q.t(1)}, {"email", q.t(2)}, {"owner", q.t(1) == app.cfg.owner},
                      {"display_name", q.t(3)}, {"role", q.t(4)}, {"banned", q.i(5) != 0},
                      {"created_at", q.i(6)}, {"videos", q.i(7)},
                      {"last_login", q.is_null(8) ? json(nullptr) : json(q.i(8))}});
@@ -94,6 +94,7 @@ void register_admin_routes(httplib::Server& svr, App& app) {
       Stmt q(app.db, "SELECT username FROM users WHERE id = ?1");
       q.bi(1, id);
       if (!q.step()) return send_error(res, 404, "User not found");
+      if (q.t(0) == app.cfg.owner) return send_error(res, 403, "The site owner can't be suspended");
       Stmt(app.db, "UPDATE users SET banned = ?1 WHERE id = ?2").bi(1, banned ? 1 : 0).bi(2, id).run();
       if (banned) Stmt(app.db, "DELETE FROM sessions WHERE user_id = ?1").bi(1, id).run();  // sign them out now
       audit(app, admin->id, banned ? "suspend_user" : "restore_user", "@" + q.t(0));
@@ -114,6 +115,7 @@ void register_admin_routes(httplib::Server& svr, App& app) {
     Stmt q(app.db, "SELECT username FROM users WHERE id = ?1");
     q.bi(1, id);
     if (!q.step()) return send_error(res, 404, "User not found");
+    if (q.t(0) == app.cfg.owner) return send_error(res, 403, "The site owner is always an admin");
     Stmt(app.db, "UPDATE users SET role = ?1 WHERE id = ?2").bt(1, role).bi(2, id).run();
     audit(app, admin->id, "set_role_" + role, "@" + q.t(0));
     send_json(res, json{{"ok", true}});

@@ -31,7 +31,7 @@ jobs:
       - name: Run API and security tests
         run: |
           pip install requests
-          python3 tests/test_api.py --base http://127.0.0.1:8080 --bin build/axiom-server --data /tmp/axiom-data
+          python3 tests/test_api.py --base http://127.0.0.1:8080 --bin build/axiom-server --data /tmp/axiom-data --log /tmp/axiom.log
 
       - name: Check JavaScript syntax
         run: node --check web/app.js

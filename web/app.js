@@ -42,8 +42,9 @@
   // ---------- session & API ----------
   let me = null;
   let csrf = '';
+  let unread = 0;
 
-  class ApiError extends Error { constructor(msg, status) { super(msg); this.status = status; } }
+  class ApiError extends Error { constructor(msg, status, data = {}) { super(msg); this.status = status; this.data = data; } }
 
   async function api(path, { method = 'GET', body } = {}) {
     const opts = { method, credentials: 'same-origin', headers: {} };
@@ -55,7 +56,7 @@
     try { data = await res.json(); } catch { /* empty body */ }
     if (!res.ok) {
       if (res.status === 401 && method !== 'GET') { me = null; renderChrome(); }
-      throw new ApiError(data.error || 'Something went wrong', res.status);
+      throw new ApiError(data.error || 'Something went wrong', res.status, data);
     }
     return data;
   }
@@ -63,9 +64,27 @@
   async function loadMe() {
     try {
       const d = await api('/api/auth/me');
-      me = d.user; csrf = d.csrf || '';
+      me = d.user; csrf = d.csrf || ''; unread = d.unread || 0;
     } catch { me = null; }
     renderChrome();
+  }
+
+  // Keep the inbox badge fresh without re-rendering the page.
+  async function refreshUnread() {
+    if (!me || document.hidden) return;
+    try {
+      const d = await api('/api/auth/me');
+      if (!d.user) { me = null; renderChrome(); return; }
+      unread = d.unread || 0;
+      paintBadges();
+    } catch { /* offline: try again later */ }
+  }
+  setInterval(refreshUnread, 45000);
+  document.addEventListener('visibilitychange', refreshUnread);
+
+  function paintBadges() {
+    const txt = unread > 99 ? '99+' : String(unread);
+    $$('[data-badge]').concat([$('#navBadge')]).forEach((b) => { if (!b) return; b.textContent = txt; b.hidden = !me || !unread; });
   }
 
   function needAuth(mode = 'login') {
@@ -84,7 +103,8 @@
     const tr = $('#topRight');
     if (me) {
       tr.innerHTML = `<a class="btn ghost" href="#/upload">${I.upload.replace('<svg', '<svg width="18" height="18"')} Upload</a>
-        <a class="me-chip" href="#/@${esc(me.username)}" title="Your profile">${avatar(me.display_name, 'sm')}<b>${esc(me.display_name)}</b></a>
+        <a class="icon-btn bell" href="#/inbox" aria-label="Inbox" title="Inbox"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 22a2.5 2.5 0 0 0 2.4-2h-4.8a2.5 2.5 0 0 0 2.4 2zm7-6V11a7 7 0 0 0-5.5-6.8V3a1.5 1.5 0 0 0-3 0v1.2A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg><span class="badge-n" data-badge hidden></span></a>
+        <a class="me-chip" href="#/@${esc(me.username)}" title="Your Channel">${avatar(me.display_name, 'sm')}<b>${esc(me.display_name)}</b></a>
         <a class="icon-btn" href="#/settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3h-4l-.4 2.9c-.6.2-1.2.6-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.8 1.7 1L11 21h4l.4-2.9c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></a>`;
     } else {
       tr.innerHTML = '<button class="btn ghost" data-auth="signup">Sign up</button><button class="btn" data-auth="login">Sign in</button>';
@@ -92,6 +112,7 @@
     $('#sideCta').hidden = !!me;
     $('#navAdmin').hidden = !(me && me.role === 'admin');
     $('#navProfile').href = me ? '#/@' + me.username : '#/me';
+    paintBadges();
   }
 
   let toastTimer;
@@ -129,6 +150,32 @@
     });
   }
 
+  const pwField = (name, label, autocomplete, { meter = false, hint = '' } = {}) => `
+    <label class="field"><span>${label}</span><span class="pw-wrap"><input name="${name}" type="password" autocomplete="${autocomplete}" maxlength="128" required ${meter ? 'data-meter' : ''}>
+      <button type="button" class="pw-toggle" aria-label="Show password">Show</button></span>
+      ${meter ? '<span class="meter" data-s="0" aria-hidden="true"><i></i><i></i><i></i><i></i></span>' : ''}
+      <small>${hint}</small></label>`;
+
+  // Rough strength estimate for the meter; the server enforces the real rules.
+  function pwScore(pw) {
+    if (pw.length < 10) return pw.length ? 1 : 0;
+    const kinds = [/[a-z]/, /[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((r) => r.test(pw)).length;
+    let s = 2;
+    if (pw.length >= 14 || kinds >= 3) s++;
+    if (pw.length >= 18 || (pw.length >= 12 && kinds >= 4)) s++;
+    if (new Set(pw.toLowerCase()).size < 5 || /^(?:password|qwerty|123456|letmein|welcome)/i.test(pw)) s = 1;
+    return s;
+  }
+  const PW_WORDS = ['', 'Too weak', 'Okay', 'Good', 'Strong'];
+  document.addEventListener('input', (e) => {
+    const inp = e.target.closest('[data-meter]');
+    if (!inp) return;
+    const sc = pwScore(inp.value);
+    const field = inp.closest('.field');
+    $('.meter', field).dataset.s = sc;
+    $('small', field).textContent = inp.value ? PW_WORDS[sc] : 'At least 10 characters. A short phrase works well.';
+  });
+
   function openAuth(mode) {
     const signup = mode === 'signup';
     openModal(signup ? `
@@ -137,7 +184,8 @@
         <label class="field"><span>Username</span><input name="username" autocomplete="username" maxlength="24" required><small>3–24 characters: letters, numbers, _ or .</small></label>
         <label class="field"><span>Display name (optional)</span><input name="display_name" autocomplete="nickname" maxlength="40"></label>
         <label class="field"><span>Email</span><input name="email" type="email" autocomplete="email" maxlength="254" required></label>
-        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" required><small>At least 10 characters. A short phrase works well.</small></label>
+        ${pwField('password', 'Password', 'new-password', { meter: true, hint: 'At least 10 characters. A short phrase works well.' })}
+        <label class="field" id="codeField" hidden><span>Owner setup code</span><input name="setup_code" class="code-box" autocomplete="off" maxlength="40"><small>Printed in the server terminal when Axiom starts.</small></label>
         <p class="err" id="authErr"></p>
         <button class="btn">Create account</button>
       </form>
@@ -145,14 +193,15 @@
       <h2>Welcome back</h2><p class="sub">Sign in to your Axiom account.</p>
       <form id="authForm" novalidate>
         <label class="field"><span>Username or email</span><input name="login" autocomplete="username" maxlength="254" required></label>
-        <label class="field"><span>Password</span><input name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+        ${pwField('password', 'Password', 'current-password')}
         <p class="err" id="authErr"></p>
         <button class="btn">Sign in</button>
       </form>
       <p class="swap">New to Axiom? <button data-auth="signup">Create an account</button></p>`);
     $('#authForm').onsubmit = async (e) => {
       e.preventDefault();
-      const f = e.target, btn = $('button', f), body = Object.fromEntries(new FormData(f));
+      const f = e.target, btn = $('button:not(.pw-toggle)', f), body = Object.fromEntries(new FormData(f));
+      if (!body.setup_code) delete body.setup_code;
       btn.disabled = true;
       $('#authErr').textContent = '';
       try {
@@ -163,6 +212,7 @@
         route();
       } catch (err) {
         $('#authErr').textContent = err.message;
+        if (err.data && err.data.need_setup_code && $('#codeField')) { $('#codeField').hidden = false; $('#codeField input').focus(); }
         btn.disabled = false;
       }
     };
@@ -367,6 +417,22 @@
     const auth = t.closest('[data-auth]');
     if (auth) { e.preventDefault(); openAuth(auth.dataset.auth); return; }
     if (t.closest('[data-close-modal]')) { closeModal(); return; }
+    const pwt = t.closest('.pw-toggle');
+    if (pwt) {
+      const inp = pwt.parentElement.querySelector('input');
+      const show = inp.type === 'password';
+      inp.type = show ? 'text' : 'password';
+      pwt.textContent = show ? 'Hide' : 'Show';
+      pwt.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+      return;
+    }
+    const seek = t.closest('.player .progress');
+    if (seek) {
+      const v = seek.parentElement.querySelector('video');
+      const r = seek.getBoundingClientRect();
+      if (v.duration) v.currentTime = ((e.clientX - r.left) / r.width) * v.duration;
+      return;
+    }
     if (t.closest('[data-close-drawer]')) { closeDrawer(); return; }
 
     const fol = t.closest('[data-follow]');
@@ -626,10 +692,12 @@
       return;
     }
     const showLiked = tab === 'liked' && u.is_me;
+    const badge = u.owner ? '<span class="badge">Owner</span>' : u.admin ? '<span class="badge">Admin</span>' : '';
     view.innerHTML = `<div class="page">
-      <div class="prof-head">${avatar(u.display_name, 'lg')}
-        <div><h1>${esc(u.display_name)}${u.admin ? '<span class="badge">Admin</span>' : ''}</h1><div class="handle">@${esc(u.username)}</div>
-          ${u.is_me ? '<a class="btn ghost" href="#/settings">Edit profile</a>' : `<button class="btn ${u.following ? 'ghost' : ''}" data-follow="${esc(u.username)}">${u.following ? 'Following' : 'Follow'}</button>`}
+      <div class="prof-banner" aria-hidden="true"></div>
+      <div class="prof-head with-banner">${avatar(u.display_name, 'lg')}
+        <div>${u.is_me ? '<p class="eyebrow">Your Channel</p>' : ''}<h1>${esc(u.display_name)}${badge}</h1><div class="handle">@${esc(u.username)}</div>
+          ${u.is_me ? '<a class="btn ghost" href="#/settings">Edit channel</a> <a class="btn" href="#/upload">Upload</a>' : `<button class="btn ${u.following ? 'ghost' : ''}" data-follow="${esc(u.username)}">${u.following ? 'Following' : 'Follow'}</button>`}
           <div class="stats"><span><b>${fmt(u.following_count)}</b><span>Following</span></span><span><b>${fmt(u.followers)}</b><span>Followers</span></span><span><b>${fmt(u.likes)}</b><span>Likes</span></span></div>
           ${u.bio ? `<p>${richText(u.bio)}</p>` : ''}<small class="muted">Joined ${date(u.joined)}</small></div></div>
       <div class="tabs"><a href="#/@${esc(u.username)}" class="${showLiked ? '' : 'on'}">Videos</a>${u.is_me ? `<a href="#/@${esc(u.username)}/liked" class="${showLiked ? 'on' : ''}">Liked</a>` : ''}</div>
@@ -638,6 +706,37 @@
     if (showLiked) { try { list = (await api('/api/me/liked')).videos; } catch (err) { fail(err); list = []; } }
     $('#pgrid').innerHTML = list.length ? `<div class="grid">${list.map(tileHtml).join('')}</div>`
       : `<p class="muted">${showLiked ? 'Videos you like will show up here.' : u.is_me ? 'You haven\'t posted yet. <a class="tag" href="#/upload">Upload your first video</a>.' : 'No videos yet.'}</p>`;
+  }
+
+  const NOTE_ICON = {
+    like: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 21s-8-5.2-8-11.2A4.6 4.6 0 0 1 12 6.6a4.6 4.6 0 0 1 8 3.2C20 15.8 12 21 12 21z"/></svg>',
+    comment: '<svg class="ico" viewBox="0 0 24 24"><path d="M12 3c5 0 9 3.4 9 7.6s-4 7.6-9 7.6c-1 0-2-.1-2.9-.4L4 20l1.3-3.9C3.8 14.7 3 12.8 3 10.6 3 6.4 7 3 12 3z"/></svg>',
+    follow: '<svg class="ico" viewBox="0 0 24 24"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c.7-4 3.6-6 7-6s6.3 2 7 6zM17 8h2v3h3v2h-3v3h-2v-3h-3v-2h3z"/></svg>',
+  };
+
+  async function viewInbox() {
+    if (!me) {
+      view.innerHTML = emptyState(I.lock, 'Sign in to see your inbox', 'Likes, comments and new followers show up here.', '<button class="btn" data-auth="login">Sign in</button>');
+      return;
+    }
+    view.innerHTML = '<div class="page"><h1>Inbox</h1><div id="notes" class="notes"><p class="muted">Loading…</p></div></div>';
+    let list;
+    try { list = (await api('/api/notifications')).notifications; } catch (err) { $('#notes').innerHTML = `<p class="err">${esc(err.message)}</p>`; return; }
+    if (!list.length) {
+      $('#notes').innerHTML = emptyState(NOTE_ICON.like, 'No activity yet', 'When people like or comment on your videos, or follow you, you\'ll see it here.', '<a class="btn" href="#/upload">Upload a video</a>');
+    } else {
+      $('#notes').innerHTML = list.map((n) => {
+        const who = `<a href="#/@${esc(n.actor.username)}"><b>${esc(n.actor.display_name)}</b></a>`;
+        const what = n.type === 'like' ? 'liked your video' : n.type === 'comment' ? 'commented:' : 'started following you';
+        const side = n.video ? `<a class="thumb" href="#/v/${n.video.id}"><video src="${esc(n.video.url)}#t=0.1" muted preload="metadata"></video></a>`
+          : n.type === 'follow' ? `<button class="btn small ${n.following ? 'ghost' : ''}" data-follow="${esc(n.actor.username)}">${n.following ? 'Following' : 'Follow back'}</button>` : '';
+        return `<div class="note ${n.seen ? '' : 'new'}">${NOTE_ICON[n.type] || ''}<a href="#/@${esc(n.actor.username)}">${avatar(n.actor.display_name)}</a>
+          <div class="txt"><p>${who} ${what} ${n.type === 'comment' ? `<span class="quote">${esc(n.text)}</span>` : ''}</p><small>${ago(n.created_at)}</small></div>${side}</div>`;
+      }).join('');
+    }
+    if (list.some((n) => !n.seen)) {
+      api('/api/notifications/seen', { method: 'POST' }).then(() => { unread = 0; paintBadges(); }).catch(() => {});
+    }
   }
 
   function viewSettings() {
@@ -652,12 +751,42 @@
         <p class="err" id="profErr"></p><button class="btn">Save profile</button></form></div>
       <h2>Password</h2>
       <div class="card"><form id="pwForm">
-        <label class="field"><span>Current password</span><input name="current" type="password" autocomplete="current-password" required></label>
-        <label class="field"><span>New password</span><input name="new" type="password" autocomplete="new-password" minlength="10" maxlength="128" required><small>Changing it signs you out on every other device.</small></label>
+        ${pwField('current', 'Current password', 'current-password')}
+        ${pwField('new', 'New password', 'new-password', { meter: true, hint: 'Changing it signs you out on every other device.' })}
         <p class="err" id="pwErr"></p><button class="btn">Change password</button></form></div>
-      <h2>Session</h2>
-      <div class="card"><p class="muted">Signed in as @${esc(me.username)}.</p><button class="btn ghost" id="logoutBtn">Sign out</button></div>
+      <h2>Where you're signed in</h2>
+      <div class="card"><div class="devices" id="devices"><p class="muted">Loading…</p></div>
+        <div class="chips"><button class="btn ghost" id="logoutBtn">Sign out</button><button class="btn ghost" id="othersBtn">Sign out all other devices</button></div></div>
+      ${me.owner ? '<h2>Owner account</h2><div class="card"><p class="muted">@' + esc(me.username) + ' is the site owner. It is always an admin and can\'t be suspended, demoted or deleted.</p></div>' : `
+      <h2>Delete account</h2>
+      <div class="card danger-zone"><p class="muted">Permanently deletes your channel, videos, likes, comments and follows. This can't be undone.</p>
+        <form id="delForm">${pwField('password', 'Enter your password to confirm', 'current-password')}<p class="err" id="delErr"></p><button class="btn danger">Delete my account</button></form></div>`}
     </div></div>`;
+    const loadDevices = async () => {
+      try {
+        const { sessions } = await api('/api/me/sessions');
+        $('#devices').innerHTML = sessions.map((d) => `<div class="device"><div class="txt"><b>${esc(describeUA(d.user_agent))}</b>${d.current ? ' <span class="pill adm">This device</span>' : ''}<br>
+          <small>Signed in ${ago(d.created_at)} · IP ${esc(d.ip || 'unknown')}</small></div>${d.current ? '' : `<button class="btn small ghost" data-revoke="${esc(d.id)}">Sign out</button>`}</div>`).join('');
+        $('#othersBtn').hidden = sessions.length < 2;
+        $$('[data-revoke]').forEach((b) => { b.onclick = async () => { try { await api('/api/me/sessions/revoke', { method: 'POST', body: { id: b.dataset.revoke } }); toast('Device signed out'); loadDevices(); } catch (err) { fail(err); } }; });
+      } catch (err) { $('#devices').innerHTML = `<p class="err">${esc(err.message)}</p>`; }
+    };
+    loadDevices();
+    $('#othersBtn').onclick = async () => {
+      try { const r = await api('/api/me/sessions/revoke', { method: 'POST', body: { id: 'others' } }); toast(`Signed out ${r.signed_out} other device${r.signed_out === 1 ? '' : 's'}`); loadDevices(); } catch (err) { fail(err); }
+    };
+    if ($('#delForm')) $('#delForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const password = new FormData(e.target).get('password');
+      if (!(await confirmBox({ title: 'Delete your account?', text: 'Your channel and everything on it will be gone for good.', ok: 'Delete forever', danger: true }))) return;
+      try {
+        await api('/api/me/delete', { method: 'POST', body: { password } });
+        me = null; csrf = '';
+        renderChrome();
+        toast('Your account was deleted');
+        location.hash = '#/';
+      } catch (err) { $('#delErr').textContent = err.message; }
+    };
     $('#profForm').onsubmit = async (e) => {
       e.preventDefault();
       try {
@@ -672,7 +801,8 @@
         await api('/api/auth/password', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
         e.target.reset();
         $('#pwErr').textContent = '';
-        toast('Password changed');
+        toast('Password changed. Other devices were signed out.');
+        loadDevices();
       } catch (err) { $('#pwErr').textContent = err.message; }
     };
     $('#logoutBtn').onclick = async () => {
@@ -682,6 +812,12 @@
       toast('Signed out');
       location.hash = '#/';
     };
+  }
+
+  function describeUA(ua) {
+    const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
+    const os = /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Linux/.test(ua) ? 'Linux' : '';
+    return browser && os ? `${browser} on ${os}` : browser || os || 'Unknown device';
   }
 
   // ---------- admin ----------
@@ -722,11 +858,12 @@
       <div class="tbl-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Joined</th><th>Last sign-in</th><th class="num">Videos</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
       ${users.map((u) => {
         const self = u.id === me.id;
+        const locked = self || u.owner;
         return `<tr><td><a class="person-cell" href="#/@${esc(u.username)}"><b>${esc(u.display_name)}</b><br><small class="muted">@${esc(u.username)}</small></a></td>
           <td>${esc(u.email)}</td><td class="nowrap">${date(u.created_at)}</td><td class="nowrap">${u.last_login ? ago(u.last_login) : '—'}</td><td class="num">${u.videos}</td>
-          <td><select data-role="${u.id}" ${self ? 'disabled title="You can\'t change your own role"' : ''} aria-label="Role for @${esc(u.username)}"><option value="user" ${u.role === 'user' ? 'selected' : ''}>User</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></td>
-          <td>${u.banned ? '<span class="pill bad">Suspended</span>' : '<span class="pill ok">Active</span>'}</td>
-          <td><div class="btns">${self ? '<span class="muted">You</span>' : `<button class="btn small ${u.banned ? 'ghost' : 'danger'}" data-ban="${u.id}" data-to="${u.banned ? 0 : 1}" data-name="${esc(u.username)}">${u.banned ? 'Restore' : 'Suspend'}</button>`}</div></td></tr>`;
+          <td><select data-role="${u.id}" ${locked ? `disabled title="${u.owner ? 'The site owner is always an admin' : 'You can\'t change your own role'}"` : ''} aria-label="Role for @${esc(u.username)}"><option value="user" ${u.role === 'user' ? 'selected' : ''}>User</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></td>
+          <td>${u.owner ? '<span class="pill own">Owner</span>' : u.banned ? '<span class="pill bad">Suspended</span>' : '<span class="pill ok">Active</span>'}</td>
+          <td><div class="btns">${self ? '<span class="muted">You</span>' : u.owner ? '<span class="muted">Protected</span>' : `<button class="btn small ${u.banned ? 'ghost' : 'danger'}" data-ban="${u.id}" data-to="${u.banned ? 0 : 1}" data-name="${esc(u.username)}">${u.banned ? 'Restore' : 'Suspend'}</button>`}</div></td></tr>`;
       }).join('') || '<tr><td colspan="8" class="muted">No users match.</td></tr>'}</tbody></table></div>`;
     $('#uSearch').onsubmit = (e) => { e.preventDefault(); adminUsers(box, new FormData(e.target).get('q')).catch(fail); };
     $$('[data-role]', box).forEach((sel) => {
@@ -806,6 +943,7 @@
     else if (parts[0] === 'discover') { nav = 'discover'; await viewDiscover(params); }
     else if (parts[0] === 'upload') { nav = 'upload'; viewUpload(); }
     else if (parts[0] === 'settings') { viewSettings(); }
+    else if (parts[0] === 'inbox') { nav = 'inbox'; await viewInbox(); }
     else if (parts[0] === 'me') { if (me) { location.hash = '#/@' + me.username; return; } nav = 'foryou'; await viewFeed('foryou'); openAuth('login'); }
     else if (parts[0] === 'v' && /^\d+$/.test(parts[1] || '')) { await viewWatch(parts[1]); }
     else if (parts[0] === 'admin') { nav = 'admin'; await viewAdmin(parts[1] || ''); }

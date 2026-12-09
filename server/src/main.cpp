@@ -1,14 +1,17 @@
 // Axiom server entry point.
 //   axiom-server [--port N] [--host H] [--data DIR] [--web DIR] [--secure-cookies] [--trust-proxy]
 //   axiom-server --make-admin USERNAME     (promote an existing account, then exit)
+//   axiom-server --owner USERNAME          (the permanent admin; default "marigold")
 // Every option can also come from the environment: AXIOM_PORT, AXIOM_HOST, AXIOM_DATA_DIR,
-// AXIOM_WEB_DIR, AXIOM_SECURE_COOKIES=1, AXIOM_TRUST_PROXY=1, AXIOM_MAX_UPLOAD_MB.
+// AXIOM_WEB_DIR, AXIOM_SECURE_COOKIES=1, AXIOM_TRUST_PROXY=1, AXIOM_MAX_UPLOAD_MB, AXIOM_OWNER.
+#include <algorithm>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
 
 #include "app.hpp"
+#include "crypto.hpp"
 #include "schema_sql.hpp"
 
 namespace fs = std::filesystem;
@@ -34,7 +37,7 @@ bool env_flag(const char* name) {
 
 void usage() {
   std::cout << "Usage: axiom-server [--port N] [--host H] [--data DIR] [--web DIR]\n"
-               "                    [--secure-cookies] [--trust-proxy] [--max-upload-mb N]\n"
+               "                    [--secure-cookies] [--trust-proxy] [--max-upload-mb N] [--owner USERNAME]\n"
                "       axiom-server --make-admin USERNAME [--data DIR]\n";
 }
 
@@ -49,6 +52,7 @@ int main(int argc, char** argv) {
   cfg.secure_cookies = env_flag("AXIOM_SECURE_COOKIES");
   cfg.trust_proxy = env_flag("AXIOM_TRUST_PROXY");
   cfg.max_upload_mb = std::stoul(env("AXIOM_MAX_UPLOAD_MB", std::to_string(cfg.max_upload_mb)));
+  cfg.owner = env("AXIOM_OWNER", cfg.owner);
   std::string make_admin;
 
   for (int i = 1; i < argc; i++) {
@@ -65,6 +69,7 @@ int main(int argc, char** argv) {
     else if (a == "--secure-cookies") cfg.secure_cookies = true;
     else if (a == "--trust-proxy") cfg.trust_proxy = true;
     else if (a == "--make-admin") make_admin = next();
+    else if (a == "--owner") cfg.owner = next();
     else if (a == "-h" || a == "--help") { usage(); return 0; }
     else { std::cerr << "Unknown option: " << a << "\n"; usage(); return 2; }
   }
@@ -82,6 +87,29 @@ int main(int argc, char** argv) {
     }
     std::cout << "@" << make_admin << " is now an admin.\n";
     return 0;
+  }
+
+  std::transform(cfg.owner.begin(), cfg.owner.end(), cfg.owner.begin(), ::tolower);
+  if (!valid_username(cfg.owner)) {
+    std::cerr << "Owner username '" << cfg.owner << "' isn't a valid username.\n";
+    return 1;
+  }
+  {
+    // The owner is always an admin and never suspended, whatever happened while the server was off.
+    Lock lk(app.db.mu);
+    Stmt(app.db, "UPDATE users SET role = 'admin', banned = 0 WHERE username = ?1").bt(1, cfg.owner).run();
+    Stmt q(app.db, "SELECT 1 FROM users WHERE username = ?1");
+    q.bt(1, cfg.owner);
+    if (q.step()) {
+      std::cout << "Site owner: @" << cfg.owner << " (permanent admin)" << std::endl;
+    } else {
+      app.owner_code = crypto::random_token(12);
+      std::cout << "\n  The owner username @" << cfg.owner << " is reserved and not registered yet.\n"
+                << "  To claim it, sign up as \"" << cfg.owner << "\" and enter this setup code:\n\n"
+                << "      " << app.owner_code << "\n\n"
+                << "  (A new code is printed each time the server starts until the account exists.)\n"
+                << std::endl;
+    }
   }
 
   if (!fs::exists(fs::path(cfg.web_dir) / "index.html")) {
@@ -123,6 +151,7 @@ int main(int argc, char** argv) {
   register_auth_routes(svr, app);
   register_api_routes(svr, app);
   register_admin_routes(svr, app);
+  register_account_routes(svr, app);
 
   svr.set_exception_handler([](const Request& req, Response& res, std::exception_ptr ep) {
     try {

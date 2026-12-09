@@ -23,6 +23,7 @@ add_executable(axiom-server
   server/src/app.cpp
   server/src/api.cpp
   server/src/admin.cpp
+  server/src/account.cpp
   server/src/crypto.cpp
   server/src/db.cpp
 )

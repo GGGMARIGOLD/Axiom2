@@ -7,6 +7,7 @@ The --bin/--data pair is used to promote a test account to admin with --make-adm
 """
 import argparse
 import os
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -78,6 +79,7 @@ def main():
     ap.add_argument("--base", default="http://127.0.0.1:8080")
     ap.add_argument("--bin", default="build/axiom-server")
     ap.add_argument("--data", required=True)
+    ap.add_argument("--log", help="server log file, used to read the owner setup code")
     a = ap.parse_args()
     tag = secrets.token_hex(3)
     alice_name, bob_name = f"alice_{tag}", f"bob_{tag}"
@@ -194,6 +196,81 @@ def main():
     check("action recorded in audit log", any(e["action"] == "suspend_user" for e in audit))
     alice.post(f"/api/admin/users/{bob_id}/ban", json={"banned": False})
     check("restored user can sign in", bob.login(bob_name, pw).status_code == 200)
+
+    print("Notifications")
+    s = alice.refresh()
+    check("unread count reported", s.get("unread", 0) >= 2, s.get("unread"))
+    notes = alice.get("/api/notifications").json()["notifications"]
+    kinds = {n["type"] for n in notes}
+    check("follow and comment notifications delivered", {"follow", "comment"} <= kinds, kinds)
+    bob.post(f"/api/videos/{vid}/like")
+    notes = alice.get("/api/notifications").json()["notifications"]
+    check("like notification delivered", any(n["type"] == "like" and n["actor"]["username"] == bob_name for n in notes))
+    bob.post(f"/api/videos/{vid}/like")
+    notes = alice.get("/api/notifications").json()["notifications"]
+    check("unlike removes the notification", not any(n["type"] == "like" for n in notes))
+    alice.post("/api/notifications/seen")
+    check("mark all seen", alice.refresh()["unread"] == 0)
+
+    print("Devices and passwords")
+    alice2 = Client(a.base)
+    alice2.login(alice_name, pw)
+    sess = alice.get("/api/me/sessions").json()["sessions"]
+    check("both devices listed", len(sess) >= 2 and sum(x["current"] for x in sess) == 1, sess)
+    check("session list never exposes tokens", all(len(x["id"]) == 16 for x in sess))
+    r = alice.post("/api/me/sessions/revoke", json={"id": "others"})
+    check("sign out other devices", r.status_code == 200 and alice2.refresh()["user"] is None, r.text)
+    check("this device stays signed in", alice.refresh()["user"] is not None)
+    r = alice.post("/api/auth/password", json={"current": pw, "new": "password123"})
+    check("common password rejected", r.status_code == 400 and "common" in r.text, r.text)
+    r = alice.post("/api/auth/password", json={"current": pw, "new": "aaaaabbbbbaaaaa"})
+    check("low-variety password rejected", r.status_code == 400, r.text)
+
+    print("Delete account")
+    carol_name = f"carol_{tag}"
+    carol = Client(a.base)
+    check("third user signs up", carol.signup(carol_name, pw).status_code == 201)
+    r = carol.post("/api/videos", files={"file": ("c.mp4", open(MP4, "rb"), "video/mp4")})
+    cvid = r.json()["id"]
+    curl = carol.get(f"/api/videos/{cvid}").json()["url"]
+    r = carol.post("/api/me/delete", json={"password": "not my password"})
+    check("delete needs the right password", r.status_code == 401, r.text)
+    r = carol.post("/api/me/delete", json={"password": pw})
+    check("account deleted", r.status_code == 200, r.text)
+    check("profile gone", requests.get(a.base + f"/api/users/{carol_name}").status_code == 404)
+    check("their video file removed", requests.get(a.base + curl).status_code == 404)
+    check("signed out after deleting", carol.refresh()["user"] is None)
+
+    print("Owner account (@marigold)")
+    owner = Client(a.base)
+    r = owner.post("/api/auth/signup", csrf=False, json={"username": "marigold", "email": "m@example.com", "password": pw})
+    taken = r.status_code == 409
+    if taken:
+        print("  (marigold already exists in this database; skipping claim tests)")
+    else:
+        check("owner name reserved without setup code", r.status_code == 403 and r.json().get("need_setup_code"), r.text)
+        r = owner.post("/api/auth/signup", csrf=False,
+                       json={"username": "marigold", "email": "m@example.com", "password": pw, "setup_code": "guess"})
+        check("wrong setup code rejected", r.status_code == 403, r.text)
+        code = None
+        if a.log and os.path.exists(a.log):
+            m = re.search(r"enter this setup code:\s+(\S+)", open(a.log).read())
+            code = m and m.group(1)
+        if code:
+            r = owner.post("/api/auth/signup", csrf=False,
+                           json={"username": "marigold", "email": "m@example.com", "password": pw, "setup_code": code})
+            check("owner claims account with setup code", r.status_code == 201, r.text)
+            me = owner.refresh()["user"]
+            check("owner is admin from the start", me["role"] == "admin" and me["owner"] is True, me)
+            oid = [u for u in alice.get("/api/admin/users", params={"q": "marigold"}).json()["users"] if u["username"] == "marigold"][0]["id"]
+            r = alice.post(f"/api/admin/users/{oid}/role", json={"role": "user"})
+            check("other admins can't demote the owner", r.status_code == 403, r.text)
+            r = alice.post(f"/api/admin/users/{oid}/ban", json={"banned": True})
+            check("other admins can't suspend the owner", r.status_code == 403, r.text)
+            r = owner.post("/api/me/delete", json={"password": pw})
+            check("owner account can't be deleted", r.status_code == 403, r.text)
+        else:
+            print("  (no --log given; skipping setup-code claim)")
 
     print("Sign-in protection")
     eve = Client(a.base)

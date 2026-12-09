@@ -5,23 +5,24 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Axiom</title>
 <meta name="description" content="Axiom: watch, upload and share short videos.">
-<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<meta name="referrer" content="same-origin">
+<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#000000">
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head>
 <body>
 <div class="shell">
   <aside class="side">
-    <a class="logo" href="#/" aria-label="Axiom home">
-      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2 18.5 17H1.5Z" class="tri"/><circle cx="10" cy="12" r="2.2" class="dot"/></svg>
-      axiom
-    </a>
+    <a class="logo" href="#/" aria-label="Axiom home"><img src="/logo.png" alt=""><span>axiom</span></a>
     <nav class="nav" id="nav">
       <a href="#/" data-r="foryou"><svg viewBox="0 0 24 24"><path d="M12 3 2 11h3v9h5v-6h4v6h5v-9h3z"/></svg>For You</a>
       <a href="#/following" data-r="following"><svg viewBox="0 0 24 24"><path d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zm-7 9c.7-4 3.6-6 7-6s6.3 2 7 6zM17 8h2v3h3v2h-3v3h-2v-3h-3v-2h3z"/></svg>Following</a>
       <a href="#/discover" data-r="discover"><svg viewBox="0 0 24 24"><path d="M10.5 3a7.5 7.5 0 0 1 6 12l4.3 4.3-1.5 1.5-4.3-4.3A7.5 7.5 0 1 1 10.5 3zm0 2a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"/></svg>Discover</a>
+      <a href="#/inbox" data-r="inbox" id="navInbox"><svg viewBox="0 0 24 24"><path d="M12 22a2.5 2.5 0 0 0 2.4-2h-4.8a2.5 2.5 0 0 0 2.4 2zm7-6V11a7 7 0 0 0-5.5-6.8V3a1.5 1.5 0 0 0-3 0v1.2A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg>Inbox<span class="badge-n" id="navBadge" hidden></span></a>
       <a href="#/upload" data-r="upload"><svg viewBox="0 0 24 24"><path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg>Upload</a>
-      <a href="#/me" data-r="profile" id="navProfile"><svg viewBox="0 0 24 24"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm-8 9c.8-4.4 4-7 8-7s7.2 2.6 8 7z"/></svg>Profile</a>
+      <a href="#/me" data-r="profile" id="navProfile"><svg viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm6 3.5v7l6-3.5z"/></svg>Your Channel</a>
       <a href="#/admin" data-r="admin" id="navAdmin" hidden><svg viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5zm-1 13-3.5-3.5 1.4-1.4 2.1 2.1 4.6-4.6 1.4 1.4z"/></svg>Admin</a>
     </nav>
     <div class="side-cta" id="sideCta">

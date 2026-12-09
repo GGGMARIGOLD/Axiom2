@@ -184,6 +184,35 @@ bool valid_email(const std::string& s) {
   return std::none_of(s.begin(), s.end(), [](unsigned char c) { return c <= 0x20 || c == 0x7F; });
 }
 
+std::string password_problem(const std::string& pw, const std::string& username, const std::string& email) {
+  auto n = utf8_length(pw);
+  if (n < 10) return "Password must be at least 10 characters";
+  if (n > 128) return "Password must be at most 128 characters";
+  std::string lower = pw;
+  std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
+  static const char* kCommon[] = {
+      "1234567890", "0123456789", "12345678910", "123456789a", "a123456789", "1111111111", "0000000000",
+      "password12", "password123", "password1234", "passw0rd123", "password!!", "password1!", "passwordpassword",
+      "qwertyuiop", "qwerty1234", "qwerty12345", "qwerty123456", "1q2w3e4r5t", "1qaz2wsx3edc", "zaq12wsxcde",
+      "asdfghjkl1", "asdfghjkl;", "abcdefghij", "abc1234567", "iloveyou12", "iloveyou123", "letmein123",
+      "welcome123", "welcome1234", "football123", "baseball123", "sunshine123", "princess123", "dragon1234",
+      "monkey1234", "master1234", "shadow1234", "superman123", "administrator", "changeme123", "trustno1234",
+      "starwars123", "computer123", "michael1234", "whatever123", "freedom1234", "pokemon1234", "minecraft123",
+      "fortnite123", "tiktok1234", "tiktok12345", "axiom12345", "axiom123456", "axiompassword"};
+  for (const char* c : kCommon)
+    if (lower == c) return "That password is too common. Pick something harder to guess.";
+  std::string distinct;
+  for (char c : lower)
+    if (distinct.find(c) == std::string::npos) distinct += c;
+  if (distinct.size() < 5) return "Use more different characters in your password";
+  if (!username.empty() && lower.find(username) != std::string::npos)
+    return "Password must not contain your username";
+  auto at = email.find('@');
+  if (at != std::string::npos && at >= 4 && lower.find(email.substr(0, at)) != std::string::npos)
+    return "Password must not contain your email address";
+  return "";
+}
+
 // ---------------- auth ----------------
 
 std::optional<User> current_user(App& app, const Request& req) {
@@ -264,13 +293,16 @@ void clear_session_cookie(App& app, Response& res) {
 static json me_json(App& app, int64_t user_id) {
   Lock lk(app.db.mu);
   Stmt q(app.db,
-         "SELECT u.id, u.username, u.display_name, u.bio, u.role, "
-         "(SELECT csrf FROM sessions WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) "
-         "FROM users u WHERE u.id = ?1");
+         "SELECT u.id, u.username, u.display_name, u.bio, u.role FROM users u WHERE u.id = ?1");
   q.bi(1, user_id);
   if (!q.step()) return json{{"user", nullptr}};
-  return json{{"user", {{"id", q.i(0)}, {"username", q.t(1)}, {"display_name", q.t(2)},
-                        {"bio", q.t(3)}, {"role", q.t(4)}}}};
+  json j{{"user", {{"id", q.i(0)}, {"username", q.t(1)}, {"display_name", q.t(2)},
+                   {"bio", q.t(3)}, {"role", q.t(4)}, {"owner", q.t(1) == app.cfg.owner}}}};
+  Stmt n(app.db, "SELECT COUNT(*) FROM notifications WHERE user_id = ?1 AND seen = 0");
+  n.bi(1, user_id);
+  n.step();
+  j["unread"] = n.i(0);
+  return j;
 }
 
 static const std::string& dummy_hash() {
@@ -307,13 +339,16 @@ void register_auth_routes(httplib::Server& svr, App& app) {
     if (!valid_username(username))
       return send_error(res, 400, "Username must be 3-24 characters: letters, numbers, _ or .");
     if (!valid_email(email)) return send_error(res, 400, "Enter a valid email address");
-    auto plen = utf8_length(password);
-    if (plen < 10) return send_error(res, 400, "Password must be at least 10 characters");
-    if (plen > 128) return send_error(res, 400, "Password must be at most 128 characters");
-    std::string lower = password;
-    std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-    if (lower.find(username) != std::string::npos)
-      return send_error(res, 400, "Password must not contain your username");
+    auto weak = password_problem(password, username, email);
+    if (!weak.empty()) return send_error(res, 400, weak);
+    bool is_owner = username == app.cfg.owner;
+    if (is_owner) {
+      Lock lk(app.db.mu);
+      if (app.owner_code.empty() || !crypto::ct_equal(str_field(b, "setup_code"), app.owner_code))
+        return send_json(res, json{{"error", "This username is reserved for the site owner. Enter the owner setup code "
+                                             "printed in the server terminal."},
+                                   {"need_setup_code", true}}, 403);
+    }
 
     auto hash = crypto::hash_password(password);  // slow on purpose, done outside the DB lock
     int64_t id;
@@ -324,10 +359,11 @@ void register_auth_routes(httplib::Server& svr, App& app) {
       if (exists.step()) return send_error(res, 409, "That username or email is already registered");
       try {
         Stmt ins(app.db,
-                 "INSERT INTO users (username, email, pass_hash, display_name, created_at) "
-                 "VALUES (?1, ?2, ?3, ?4, ?5)");
-        ins.bt(1, username).bt(2, email).bt(3, hash).bt(4, display).bi(5, now_s());
+                 "INSERT INTO users (username, email, pass_hash, display_name, role, created_at) "
+                 "VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
+        ins.bt(1, username).bt(2, email).bt(3, hash).bt(4, display).bt(5, is_owner ? "admin" : "user").bi(6, now_s());
         ins.run();
+        if (is_owner) app.owner_code.clear();
       } catch (const DbError& e) {
         if (e.is_constraint()) return send_error(res, 409, "That username or email is already registered");
         throw;
@@ -397,15 +433,15 @@ void register_auth_routes(httplib::Server& svr, App& app) {
     std::string current = str_field(b, "current"), next = str_field(b, "new");
     if (!app.limiter.hit("pw:" + std::to_string(u->id), 10, 900))
       return send_error(res, 429, "Too many attempts. Try again later.");
-    auto plen = utf8_length(next);
-    if (plen < 10 || plen > 128) return send_error(res, 400, "New password must be 10-128 characters");
-    std::string stored;
+    std::string stored, email;
     {
       Lock lk(app.db.mu);
-      Stmt q(app.db, "SELECT pass_hash FROM users WHERE id = ?1");
+      Stmt q(app.db, "SELECT pass_hash, email FROM users WHERE id = ?1");
       q.bi(1, u->id);
-      if (q.step()) stored = q.t(0);
+      if (q.step()) { stored = q.t(0); email = q.t(1); }
     }
+    auto weak = password_problem(next, u->username, email);
+    if (!weak.empty()) return send_error(res, 400, weak);
     if (!crypto::verify_password(current, stored))
       return send_error(res, 401, "Current password is incorrect");
     auto hash = crypto::hash_password(next);

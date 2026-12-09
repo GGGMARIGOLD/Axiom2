@@ -37,7 +37,7 @@ test: build ## Run the API and security tests against a throwaway server
 	@rm -rf /tmp/axiom-test && mkdir -p /tmp/axiom-test
 	@./$(BIN) --port 8099 --data /tmp/axiom-test --web web > /tmp/axiom-test.log 2>&1 & echo $$! > /tmp/axiom-test.pid
 	@sleep 1
-	@python3 tests/test_api.py --base http://127.0.0.1:8099 --bin $(BIN) --data /tmp/axiom-test; \
+	@python3 tests/test_api.py --base http://127.0.0.1:8099 --bin $(BIN) --data /tmp/axiom-test --log /tmp/axiom-test.log; \
 		status=$$?; kill `cat /tmp/axiom-test.pid`; exit $$status
 
 seed: ## Add demo accounts and videos to the running site (needs ffmpeg)

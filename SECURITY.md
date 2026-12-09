@@ -4,7 +4,7 @@
 
 | Area | Protection |
 |---|---|
-| Passwords | Hashed with **scrypt** (N=2¹⁵, r=8, p=1, random 16-byte salt). Plain-text passwords are never stored or logged. Minimum 10 characters; can't contain the username. |
+| Passwords | Hashed with **scrypt** (N=2¹⁵, r=8, p=1, random 16-byte salt). Plain-text passwords are never stored or logged. Minimum 10 characters; common passwords, low-variety passwords and passwords containing your username or email are refused. |
 | Sessions | 256-bit random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` + `__Host-` prefix in production). Only its SHA-256 hash is stored, so a leaked database can't be used to log in. Sessions expire after 14 days. |
 | CSRF | Every state-changing request needs a per-session token in the `X-CSRF-Token` header, compared in constant time, plus an `Origin` / `Sec-Fetch-Site` check. |
 | Brute force | Sign-in is limited per IP (20 failures / 15 min) and per account (8 failures / 15 min). Sign-ups, uploads, comments and password changes are rate-limited too. |
@@ -12,6 +12,9 @@
 | SQL injection | Every query uses prepared statements with bound parameters. Search text is escaped for `LIKE`. |
 | XSS | User text is escaped before it reaches the page, and a strict Content-Security-Policy allows only the site's own scripts and styles (no inline script). |
 | Uploads | File type is decided from the file's bytes (MP4 / WebM signatures), not its name. Files get random names, are capped at 100 MB, and are served with `nosniff`. |
+| Owner account | `@marigold` (configurable) is always an admin and can't be demoted, suspended or deleted. The name can only be registered with a random one-time setup code printed in the server terminal, so nobody can claim it first on a public site. |
+| Devices | You can see every signed-in device and sign any of them out. Changing your password signs out every other device. Only a fragment of each session's *hash* is shown, never the token. |
+| Account deletion | Needs your password; deletes your videos' files and everything else you own. |
 | Admin | Roles are checked on the server for every admin route. Admins can't demote or suspend themselves. Every admin action is written to an audit log. Suspending a user signs them out everywhere. |
 | Headers | CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP, and HSTS in production. |
 | Errors | Internal errors are logged on the server; users only see a generic message. |

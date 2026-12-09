@@ -200,6 +200,12 @@ void register_api_routes(httplib::Server& svr, App& app) {
     if (liked)
       Stmt(app.db, "INSERT INTO likes (user_id, video_id, created_at) VALUES (?1, ?2, ?3)")
           .bi(1, u->id).bi(2, id).bi(3, now_s()).run();
+    Stmt own(app.db, "SELECT user_id FROM videos WHERE id = ?1");
+    own.bi(1, id);
+    if (own.step()) {
+      if (liked) notify(app, own.i(0), u->id, "like", id);
+      else unnotify(app, own.i(0), u->id, "like", id);
+    }
     Stmt c(app.db, "SELECT COUNT(*) FROM likes WHERE video_id = ?1");
     c.bi(1, id);
     c.step();
@@ -241,7 +247,11 @@ void register_api_routes(httplib::Server& svr, App& app) {
     Lock lk(app.db.mu);
     Stmt(app.db, "INSERT INTO comments (video_id, user_id, body, created_at) VALUES (?1, ?2, ?3, ?4)")
         .bi(1, id).bi(2, u->id).bt(3, body).bi(4, now_s()).run();
-    send_json(res, json{{"id", app.db.last_id()}}, 201);
+    auto comment_id = app.db.last_id();
+    Stmt own(app.db, "SELECT user_id FROM videos WHERE id = ?1");
+    own.bi(1, id);
+    if (own.step()) notify(app, own.i(0), u->id, "comment", id, body);
+    send_json(res, json{{"id", comment_id}}, 201);
   });
 
   svr.Delete(R"(/api/comments/(\d+))", [&](const Request& req, Response& res) {
@@ -294,7 +304,7 @@ void register_api_routes(httplib::Server& svr, App& app) {
     if (!q.step()) return send_error(res, 404, "User not found");
     int64_t uid = q.i(0);
     json user{{"username", q.t(1)},  {"display_name", q.t(2)}, {"bio", q.t(3)},
-              {"joined", q.i(4)},    {"admin", q.t(5) == "admin"},
+              {"joined", q.i(4)},    {"admin", q.t(5) == "admin"}, {"owner", q.t(1) == app.cfg.owner},
               {"followers", q.i(6)}, {"following_count", q.i(7)}, {"likes", q.i(8)},
               {"following", q.i(9) != 0}, {"is_me", uid == me}};
     std::string sql = std::string(kVideoSelect) + "AND v.user_id = ?2 ORDER BY v.id DESC LIMIT 120";
@@ -318,6 +328,8 @@ void register_api_routes(httplib::Server& svr, App& app) {
     if (following)
       Stmt(app.db, "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?1, ?2, ?3)")
           .bi(1, u->id).bi(2, target).bi(3, now_s()).run();
+    if (following) notify(app, target, u->id, "follow", 0);
+    else unnotify(app, target, u->id, "follow", 0);
     send_json(res, json{{"following", following}});
   });
 
