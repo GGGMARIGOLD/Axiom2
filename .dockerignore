@@ -1,0 +1,6 @@
+build
+data
+tests
+.git
+.github
+*.db*

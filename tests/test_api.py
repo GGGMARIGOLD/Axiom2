@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""End-to-end and security tests for the Axiom server.
+
+Start a fresh server first, then run:
+    python3 tests/test_api.py --base http://127.0.0.1:8080 --bin build/axiom-server --data DATA_DIR
+The --bin/--data pair is used to promote a test account to admin with --make-admin.
+"""
+import argparse
+import os
+import secrets
+import sqlite3
+import subprocess
+import sys
+
+import requests
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MP4 = os.path.join(HERE, "fixtures", "sample.mp4")
+WEBM = os.path.join(HERE, "fixtures", "sample.webm")
+
+passed = 0
+failed = 0
+
+
+def check(name, cond, detail=""):
+    global passed, failed
+    if cond:
+        passed += 1
+        print(f"  ok   {name}")
+    else:
+        failed += 1
+        print(f"  FAIL {name} {detail}")
+
+
+class Client:
+    def __init__(self, base):
+        self.base = base
+        self.s = requests.Session()
+        self.csrf = ""
+
+    def url(self, p):
+        return self.base + p
+
+    def refresh(self):
+        d = self.s.get(self.url("/api/auth/me")).json()
+        self.csrf = d.get("csrf", "")
+        return d
+
+    def get(self, p, **kw):
+        return self.s.get(self.url(p), **kw)
+
+    def post(self, p, json=None, csrf=True, headers=None, **kw):
+        h = dict(headers or {})
+        if csrf:
+            h["X-CSRF-Token"] = self.csrf
+        return self.s.post(self.url(p), json=json, headers=h, **kw)
+
+    def delete(self, p):
+        return self.s.delete(self.url(p), headers={"X-CSRF-Token": self.csrf})
+
+    def put(self, p, json):
+        return self.s.put(self.url(p), json=json, headers={"X-CSRF-Token": self.csrf})
+
+    def signup(self, username, password, email=None):
+        r = self.post("/api/auth/signup", csrf=False,
+                      json={"username": username, "email": email or f"{username}@example.com", "password": password})
+        self.refresh()
+        return r
+
+    def login(self, login, password):
+        r = self.post("/api/auth/login", csrf=False, json={"login": login, "password": password})
+        self.refresh()
+        return r
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default="http://127.0.0.1:8080")
+    ap.add_argument("--bin", default="build/axiom-server")
+    ap.add_argument("--data", required=True)
+    a = ap.parse_args()
+    tag = secrets.token_hex(3)
+    alice_name, bob_name = f"alice_{tag}", f"bob_{tag}"
+    pw = "correct horse battery"
+
+    print("Sign up and sessions")
+    alice = Client(a.base)
+    r = alice.signup(alice_name, "short")
+    check("weak password rejected", r.status_code == 400, r.text)
+    r = alice.signup("No Spaces!", pw)
+    check("bad username rejected", r.status_code == 400, r.text)
+    r = alice.signup(alice_name, pw)
+    check("signup succeeds", r.status_code == 201, r.text)
+    cookie = r.headers.get("Set-Cookie", "")
+    check("session cookie is HttpOnly + SameSite", "HttpOnly" in cookie and "SameSite=Lax" in cookie, cookie)
+    check("me returns user and csrf", alice.refresh()["user"]["username"] == alice_name and len(alice.csrf) > 20)
+    r = Client(a.base).signup(alice_name, pw)
+    check("duplicate username rejected", r.status_code == 409, r.text)
+
+    db = sqlite3.connect(os.path.join(a.data, "axiom.db"))
+    stored = db.execute("SELECT pass_hash FROM users WHERE username = ?", (alice_name,)).fetchone()[0]
+    check("password stored as scrypt hash, not plain text", stored.startswith("scrypt$") and pw not in stored)
+    check("session token stored hashed", db.execute("SELECT COUNT(*) FROM sessions WHERE length(token_hash) = 64").fetchone()[0] >= 1)
+
+    print("CSRF and origin protection")
+    r = alice.put("/api/me", {"display_name": "Alice", "bio": "hi"})
+    check("profile update with CSRF works", r.status_code == 200, r.text)
+    r = alice.s.put(alice.url("/api/me"), json={"display_name": "Hacked", "bio": ""})
+    check("request without CSRF token blocked", r.status_code == 403, r.text)
+    r = alice.s.put(alice.url("/api/me"), json={"display_name": "Hacked", "bio": ""},
+                    headers={"X-CSRF-Token": alice.csrf, "Origin": "https://evil.example"})
+    check("cross-site Origin blocked", r.status_code == 403, r.text)
+    r = alice.post("/api/auth/login", csrf=False, json={"login": alice_name, "password": pw},
+                   headers={"Origin": "https://evil.example"})
+    check("cross-site login blocked", r.status_code == 403, r.text)
+
+    print("Uploads")
+    r = alice.post("/api/videos", files={"file": ("evil.mp4", b"<script>alert(1)</script>" * 10, "video/mp4")})
+    check("non-video disguised as .mp4 rejected", r.status_code == 415, r.text)
+    r = alice.s.post(alice.url("/api/videos"), files={"file": ("a.mp4", open(MP4, "rb"), "video/mp4")})
+    check("upload without CSRF blocked", r.status_code == 403, r.text)
+    xss = "<img src=x onerror=alert(1)> hello #test"
+    r = alice.post("/api/videos", files={"file": ("a.mp4", open(MP4, "rb"), "video/mp4"), "caption": (None, xss)})
+    check("mp4 upload succeeds", r.status_code == 201, r.text)
+    vid = r.json().get("id")
+    r = alice.post("/api/videos", files={"file": ("b.webm", open(WEBM, "rb"), "video/webm"), "caption": (None, "webm #test")})
+    check("webm upload succeeds", r.status_code == 201, r.text)
+    v = alice.get(f"/api/videos/{vid}").json()
+    check("caption stored as plain text (rendered escaped by client)", v["caption"] == xss)
+    m = alice.get(v["url"], headers={"Range": "bytes=0-99"})
+    check("media served with range support", m.status_code == 206 and m.headers["Content-Type"] == "video/mp4", m.status_code)
+    check("media has nosniff header", m.headers.get("X-Content-Type-Options") == "nosniff")
+    r = requests.get(a.base + "/media/../axiom.db")
+    check("path traversal blocked", r.status_code in (400, 404) and b"SQLite" not in r.content, r.status_code)
+    r = requests.get(a.base + "/api/feed").json()
+    check("feed lists uploads", len(r["videos"]) >= 2)
+
+    print("Social")
+    bob = Client(a.base)
+    check("second user signs up", bob.signup(bob_name, pw).status_code == 201)
+    r = bob.post(f"/api/videos/{vid}/like").json()
+    check("like toggles on", r["liked"] is True and r["likes"] == 1, r)
+    r = bob.post(f"/api/videos/{vid}/like").json()
+    check("like toggles off", r["liked"] is False and r["likes"] == 0, r)
+    r = bob.post(f"/api/videos/{vid}/comments", json={"body": "nice <b>video</b>"})
+    check("comment posted", r.status_code == 201, r.text)
+    cid = r.json()["id"]
+    r = alice.delete(f"/api/comments/{cid}")
+    check("video owner can delete a comment on their video", r.status_code == 200, r.text)
+    r = bob.post(f"/api/users/{alice_name}/follow").json()
+    check("follow works", r["following"] is True, r)
+    f = bob.get("/api/feed?mode=following").json()
+    check("following feed shows followed creator", any(x["author"]["username"] == alice_name for x in f["videos"]))
+    r = bob.post(f"/api/users/{bob_name}/follow")
+    check("can't follow yourself", r.status_code == 400, r.text)
+    r = bob.delete(f"/api/videos/{vid}")
+    check("can't delete someone else's video", r.status_code == 403, r.text)
+    r = bob.post(f"/api/videos/{vid}/report", json={"reason": "Spam or misleading"})
+    check("report filed", r.status_code == 200, r.text)
+    r = requests.get(a.base + "/api/search", params={"q": "' OR 1=1; DROP TABLE users; --"})
+    check("SQL injection in search is harmless", r.status_code == 200 and r.json()["videos"] == [], r.text)
+    check("users table intact", db.execute("SELECT COUNT(*) FROM users").fetchone()[0] >= 2)
+
+    print("Admin")
+    r = bob.get("/api/admin/stats")
+    check("non-admin can't open admin API", r.status_code == 403, r.status_code)
+    r = requests.get(a.base + "/api/admin/users")
+    check("anonymous can't open admin API", r.status_code == 401, r.status_code)
+    out = subprocess.run([a.bin, "--make-admin", alice_name, "--data", a.data], capture_output=True, text=True)
+    check("--make-admin promotes user", out.returncode == 0, out.stderr)
+    alice.refresh()
+    s = alice.get("/api/admin/stats").json()
+    check("admin sees stats", s.get("users", 0) >= 2 and s.get("open_reports") == 1, s)
+    reports = alice.get("/api/admin/reports").json()["reports"]
+    check("admin sees report", len(reports) == 1 and reports[0]["reporter"] == bob_name)
+    users = alice.get("/api/admin/users", params={"q": bob_name}).json()["users"]
+    bob_id = users[0]["id"]
+    r = alice.post(f"/api/admin/users/{bob_id}/ban", json={"banned": True})
+    check("admin suspends user", r.status_code == 200, r.text)
+    check("suspended user is signed out", bob.refresh()["user"] is None)
+    r = bob.login(bob_name, pw)
+    check("suspended user can't sign in", r.status_code == 403, r.text)
+    me_id = alice.refresh()["user"]["id"]
+    r = alice.post(f"/api/admin/users/{me_id}/role", json={"role": "user"})
+    check("admin can't demote themself", r.status_code == 400, r.text)
+    audit = alice.get("/api/admin/audit").json()["entries"]
+    check("action recorded in audit log", any(e["action"] == "suspend_user" for e in audit))
+    alice.post(f"/api/admin/users/{bob_id}/ban", json={"banned": False})
+    check("restored user can sign in", bob.login(bob_name, pw).status_code == 200)
+
+    print("Sign-in protection")
+    eve = Client(a.base)
+    codes = [eve.login(alice_name, f"wrong-{i}").status_code for i in range(9)]
+    check("wrong password returns 401", codes[0] == 401, codes)
+    check("account locked after repeated failures", codes[-1] == 429, codes)
+    r = alice.post("/api/auth/logout")
+    check("logout works", r.status_code == 200 and alice.refresh()["user"] is None)
+
+    print("Headers")
+    h = requests.get(a.base + "/").headers
+    check("CSP set", "default-src 'self'" in h.get("Content-Security-Policy", ""))
+    check("clickjacking blocked", h.get("X-Frame-Options") == "DENY")
+
+    print(f"\n{passed} passed, {failed} failed")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,36 @@
+# Security
+
+## What Axiom does to protect accounts and data
+
+| Area | Protection |
+|---|---|
+| Passwords | Hashed with **scrypt** (N=2¹⁵, r=8, p=1, random 16-byte salt). Plain-text passwords are never stored or logged. Minimum 10 characters; can't contain the username. |
+| Sessions | 256-bit random token in an `HttpOnly`, `SameSite=Lax` cookie (`Secure` + `__Host-` prefix in production). Only its SHA-256 hash is stored, so a leaked database can't be used to log in. Sessions expire after 14 days. |
+| CSRF | Every state-changing request needs a per-session token in the `X-CSRF-Token` header, compared in constant time, plus an `Origin` / `Sec-Fetch-Site` check. |
+| Brute force | Sign-in is limited per IP (20 failures / 15 min) and per account (8 failures / 15 min). Sign-ups, uploads, comments and password changes are rate-limited too. |
+| Account enumeration | Failed sign-ins take the same time whether or not the account exists (a dummy scrypt hash is checked). |
+| SQL injection | Every query uses prepared statements with bound parameters. Search text is escaped for `LIKE`. |
+| XSS | User text is escaped before it reaches the page, and a strict Content-Security-Policy allows only the site's own scripts and styles (no inline script). |
+| Uploads | File type is decided from the file's bytes (MP4 / WebM signatures), not its name. Files get random names, are capped at 100 MB, and are served with `nosniff`. |
+| Admin | Roles are checked on the server for every admin route. Admins can't demote or suspend themselves. Every admin action is written to an audit log. Suspending a user signs them out everywhere. |
+| Headers | CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP, and HSTS in production. |
+| Errors | Internal errors are logged on the server; users only see a generic message. |
+| Container | Runs as a non-root user with no compiler in the image; the app port isn't exposed, only Caddy's 80/443. |
+
+`tests/test_api.py` checks most of the above on every push.
+
+## Before you go live
+
+These are not done for you yet and matter for a public site:
+
+- **Always run behind HTTPS** (the included Caddy setup does this) with `AXIOM_SECURE_COOKIES=1`.
+- **Back up `/data`** (database and videos) regularly.
+- **Email verification and password reset by email** are not built in yet; there's no mail sending.
+- **Content moderation** relies on reports and admins. There's no automatic nudity / violence / copyright scanning.
+- **Rate limits live in memory**, so they reset when the server restarts and aren't shared across several servers.
+- **Uploaded videos aren't re-encoded.** For a large public site, transcode uploads (e.g. with ffmpeg) to strip metadata and normalise formats.
+- Have someone experienced review the code before you handle real users' data. No software can promise to be perfectly secure.
+
+## Reporting a vulnerability
+
+Please don't open a public issue. Email the maintainer or use GitHub's private vulnerability reporting on this repository.

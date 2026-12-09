@@ -1,0 +1,34 @@
+# Production setup: Caddy terminates HTTPS (free automatic certificates) and forwards to Axiom.
+#   1. Point your domain's DNS at this machine.
+#   2. AXIOM_DOMAIN=axiom.example.com docker compose up -d --build
+#   3. Sign up on the site, then: docker compose exec axiom axiom-server --make-admin YOUR_USERNAME
+services:
+  axiom:
+    build: .
+    restart: unless-stopped
+    environment:
+      AXIOM_SECURE_COOKIES: "1"   # cookies only over HTTPS, plus HSTS
+      AXIOM_TRUST_PROXY: "1"      # read the real client IP from Caddy
+      AXIOM_MAX_UPLOAD_MB: "100"
+    volumes:
+      - axiom-data:/data
+    # No ports published: only Caddy can reach the app.
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [axiom]
+    environment:
+      AXIOM_DOMAIN: ${AXIOM_DOMAIN:?Set AXIOM_DOMAIN to your domain name}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  axiom-data:
+  caddy-data:
+  caddy-config:
