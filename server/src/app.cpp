@@ -112,6 +112,7 @@ std::string str_field(const json& j, const char* key) {
 }
 
 bool origin_ok(const App& app, const Request& req) {
+  (void)app;
   auto origin = req.get_header_value("Origin");
   if (origin.empty()) {
     // Browsers always send Sec-Fetch-Site; non-browser clients (curl, tests) send neither.
@@ -122,9 +123,15 @@ bool origin_ok(const App& app, const Request& req) {
   if (pos == std::string::npos) return false;
   std::string origin_host = origin.substr(pos + 3);
   std::string host = req.get_header_value("Host");
-  if (app.cfg.trust_proxy && req.has_header("X-Forwarded-Host"))
-    host = req.get_header_value("X-Forwarded-Host");
-  return !host.empty() && origin_host == host;
+  if (!host.empty() && origin_host == host) return true;
+  // Behind a forwarding proxy (Caddy, GitHub Codespaces, ...) the Host header can be the
+  // internal address while the browser's Origin is the public one. A cross-site page can't
+  // add X-Forwarded-Host itself (custom headers need a CORS preflight we never approve),
+  // so matching against it is still safe.
+  auto fwd = req.get_header_value("X-Forwarded-Host");
+  auto comma = fwd.find(',');
+  if (comma != std::string::npos) fwd = fwd.substr(0, comma);
+  return !fwd.empty() && origin_host == fwd;
 }
 
 // ---------------- text ----------------

@@ -32,31 +32,27 @@ A short-video website in the style of TikTok, built for desktop browsers. People
 | Database | **SQLite** (schema in `server/sql/schema.sql`) |
 | Crypto | **OpenSSL** (scrypt, SHA-256, secure random) |
 | Website | **HTML, CSS, JavaScript**, with no framework and no build step |
-| Tests | **Python** (`tests/test_api.py`, 49 checks) |
+| Tests | **Python** (`tests/test_api.py`, 51 checks) |
 | Build & deploy | **CMake**, **Docker**, **Caddy** (automatic HTTPS), **GitHub Actions** |
 
 ## Quick start (local)
 
-You need a C++17 compiler, CMake, OpenSSL and SQLite development packages.
-
 ```bash
-# Ubuntu / Debian
-sudo apt install g++ cmake libssl-dev libsqlite3-dev
-# macOS
-brew install cmake openssl sqlite
-
-./scripts/dev.sh            # builds and runs at http://localhost:8080
+make deps     # once: installs the compiler and libraries (Ubuntu, Debian, Codespaces or macOS)
+make run      # builds and starts the site at http://localhost:8080
 ```
 
-To make yourself an admin, open http://localhost:8080 and sign up. Then, in another terminal:
+Run `make` on its own to list every command. In GitHub Codespaces, open the **Ports** tab and click the globe icon next to port 8080. New Codespaces install everything automatically from `.devcontainer/`.
+
+To make yourself an admin, sign up on the site. Then, in a second terminal:
 
 ```bash
-./build/axiom-server --make-admin YOUR_USERNAME --data data
+make admin NAME=YOUR_USERNAME
 ```
 
 Reload the page and the **Admin** item appears in the sidebar.
 
-If you want sample content while developing, and you have ffmpeg installed, run `python3 scripts/seed_demo.py --base http://localhost:8080`. It creates six demo accounts with generated videos.
+If you want sample content while developing, and you have ffmpeg installed, run `make seed` while the site is running. It creates six demo accounts with generated videos.
 
 ## Run in production (HTTPS)
 
@@ -85,10 +81,7 @@ Caddy gets and renews the HTTPS certificate automatically. Videos and the databa
 ## Tests
 
 ```bash
-mkdir -p /tmp/axiom-test
-./build/axiom-server --port 8099 --data /tmp/axiom-test --web web &
-pip install requests
-python3 tests/test_api.py --base http://127.0.0.1:8099 --bin build/axiom-server --data /tmp/axiom-test
+make test     # starts a throwaway server on port 8099 and runs 51 checks
 ```
 
 GitHub Actions runs the build, these tests and a Docker build on every push and pull request.

@@ -113,6 +113,13 @@ def main():
     r = alice.post("/api/auth/login", csrf=False, json={"login": alice_name, "password": pw},
                    headers={"Origin": "https://evil.example"})
     check("cross-site login blocked", r.status_code == 403, r.text)
+    fwd = "demo-8080.app.github.dev"
+    r = alice.s.put(alice.url("/api/me"), json={"display_name": "Alice", "bio": "hi"},
+                    headers={"X-CSRF-Token": alice.csrf, "Origin": "https://" + fwd, "X-Forwarded-Host": fwd})
+    check("same site through a forwarding proxy (Codespaces) allowed", r.status_code == 200, r.text)
+    r = alice.s.put(alice.url("/api/me"), json={"display_name": "Hacked", "bio": ""},
+                    headers={"X-CSRF-Token": alice.csrf, "Origin": "https://evil.example", "X-Forwarded-Host": fwd})
+    check("other site still blocked behind a proxy", r.status_code == 403, r.text)
 
     print("Uploads")
     r = alice.post("/api/videos", files={"file": ("evil.mp4", b"<script>alert(1)</script>" * 10, "video/mp4")})
