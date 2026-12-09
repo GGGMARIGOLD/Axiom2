@@ -1,4 +1,6 @@
 -- Axiom database schema (SQLite). Applied on every start; every statement is idempotent.
+-- Columns added in later versions (users.avatar, banner, website, location, accent, verified;
+-- videos.poster) are added by migrate() in server/src/main.cpp so old databases keep working.
 
 CREATE TABLE IF NOT EXISTS users (
   id            INTEGER PRIMARY KEY,
@@ -89,3 +91,12 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, id);
+
+CREATE TABLE IF NOT EXISTS verification_requests (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+  kind        TEXT    NOT NULL CHECK (kind IN ('personal', 'business')),
+  note        TEXT    NOT NULL DEFAULT '',
+  status      TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'denied')),
+  created_at  INTEGER NOT NULL
+);

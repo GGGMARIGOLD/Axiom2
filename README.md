@@ -11,9 +11,11 @@ A short-video website in the style of TikTok, built for desktop browsers. People
 ## Features
 
 - **Feed:** For You and Following feeds. Scroll with the mouse wheel or arrow keys. Click to pause, double-click to like.
-- **Accounts:** sign up, sign in, sign out, edit **Your Channel**, change your password (with a strength meter), see every device you're signed in on and sign them out, and delete your account.
+- **Your Channel:** profile photo and banner (cropped in the browser), display name, bio, website, location and a channel colour.
+- **Verification:** blue checkmark = verified personal account, gold checkmark = verified business account. It shows next to the display name on channels and next to the @username on videos and comments. Users request it in Settings; admins approve it.
+- **Accounts:** sign up, sign in, sign out, change your password (with a strength meter), see every device you're signed in on and sign them out, and delete your account.
 - **Inbox:** notifications when people like or comment on your videos or follow you, with an unread badge.
-- **Videos:** upload MP4 or WebM up to 100 MB with a progress bar. Each video gets its own share link. You can delete your own videos.
+- **Videos:** upload MP4, MOV (phone videos), M4V, WebM or MKV up to 100 MB with a progress bar. With ffmpeg installed, every upload is converted to a web-friendly MP4, cleaned of location/camera metadata, and given a poster image. Each video gets its own share link. You can delete your own videos.
 - **Social:** likes, comments (you can delete your own, and comments on your videos), follows, profiles and a liked-videos tab.
 - **Discover:** search creators, captions and `#tags`; trending hashtags.
 - **Moderation:** anyone signed in can report a video.
@@ -34,13 +36,13 @@ A short-video website in the style of TikTok, built for desktop browsers. People
 | Database | **SQLite** (schema in `server/sql/schema.sql`) |
 | Crypto | **OpenSSL** (scrypt, SHA-256, secure random) |
 | Website | **HTML, CSS, JavaScript**, with no framework and no build step |
-| Tests | **Python** (`tests/test_api.py`, 75 checks) |
+| Tests | **Python** (`tests/test_api.py`, 98 checks) |
 | Build & deploy | **CMake**, **Docker**, **Caddy** (automatic HTTPS), **GitHub Actions** |
 
 ## Quick start (local)
 
 ```bash
-make deps     # once: installs the compiler and libraries (Ubuntu, Debian, Codespaces or macOS)
+make deps     # once: installs the compiler, libraries and ffmpeg (Ubuntu, Debian, Codespaces or macOS)
 make run      # builds and starts the site at http://localhost:8080
 ```
 
@@ -95,7 +97,7 @@ Caddy gets and renews the HTTPS certificate automatically. Videos and the databa
 ## Tests
 
 ```bash
-make test     # starts a throwaway server on port 8099 and runs 75 checks
+make test     # starts a throwaway server on port 8099 and runs 98 checks
 ```
 
 GitHub Actions runs the build, these tests and a Docker build on every push and pull request.
@@ -103,7 +105,7 @@ GitHub Actions runs the build, these tests and a Docker build on every push and 
 ## Project layout
 
 ```
-server/src/      C++ server: main.cpp, app.cpp (auth), api.cpp, admin.cpp, account.cpp, crypto.cpp, db.cpp
+server/src/      C++ server: main.cpp, app.cpp (auth), api.cpp, admin.cpp, account.cpp, media.cpp, crypto.cpp, db.cpp
 server/sql/      Database schema (built into the binary)
 web/             index.html, style.css, app.js, logo.png, favicon.png
 tests/           API and security tests, sample videos
@@ -125,16 +127,17 @@ All endpoints are under `/api` and speak JSON. Anything that changes data needs 
   - `POST /videos/:id/like`, `/view`, `/report`
 - **Comments:** `GET` / `POST /videos/:id/comments`, `DELETE /comments/:id`
 - **People:** `GET /users/:username`, `POST /users/:username/follow`, `PUT /me`, `GET /me/liked`
+- **Channel:** `GET /me/profile`, `POST`/`DELETE /me/avatar`, `POST`/`DELETE /me/banner`, `POST`/`DELETE /me/verification`
 - **Account:** `GET /notifications`, `POST /notifications/seen`, `GET /me/sessions`, `POST /me/sessions/revoke`, `POST /me/delete`
 - **Discover:** `GET /search?q=`, `GET /trending`
 - **Admin:**
   - `GET /admin/stats`, `/admin/users`, `/admin/reports`, `/admin/videos`, `/admin/audit`
+  - `GET /admin/verifications`, `POST /admin/verifications/:id`, `POST /admin/users/:id/verified`
   - `POST /admin/users/:id/ban`, `/admin/users/:id/role`, `/admin/reports/:id`
 
 ## Not built yet
 
 - Email verification and password reset by email
-- Video transcoding and thumbnails
 - Direct messages
 - A recommendation algorithm (For You is newest first)
 - Running more than one server, which needs shared rate limits and object storage for videos

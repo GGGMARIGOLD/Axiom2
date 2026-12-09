@@ -24,6 +24,7 @@ add_executable(axiom-server
   server/src/api.cpp
   server/src/admin.cpp
   server/src/account.cpp
+  server/src/media.cpp
   server/src/crypto.cpp
   server/src/db.cpp
 )

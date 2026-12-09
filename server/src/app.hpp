@@ -1,5 +1,6 @@
 // Shared application state, configuration and HTTP helpers.
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -33,6 +34,7 @@ struct Config {
 
   std::string cookie_name() const { return secure_cookies ? "__Host-axiom_session" : "axiom_session"; }
   std::string media_dir() const { return data_dir + "/media"; }
+  std::string tmp_dir() const { return data_dir + "/tmp"; }  // never served
 };
 
 // Sliding-window limiter kept in memory (per process).
@@ -56,6 +58,8 @@ struct App {
   Db db;
   RateLimiter limiter;
   std::string owner_code;  // one-time code to claim the owner username; empty once claimed
+  bool has_ffmpeg = false;
+  std::atomic<int> transcoding{0};
   App(Config c, const std::string& db_path) : cfg(std::move(c)), db(db_path) {}
 };
 
@@ -66,6 +70,8 @@ struct User {
 };
 
 int64_t now_s();
+inline std::string media_url(const std::string& file) { return file.empty() ? "" : "/media/" + file; }
+void remove_media(App& app, const std::string& file);
 
 // ---- responses ----
 void send_json(Response& res, const json& j, int status = 200);

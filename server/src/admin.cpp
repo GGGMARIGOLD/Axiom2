@@ -51,6 +51,8 @@ void register_admin_routes(httplib::Server& svr, App& app) {
         {"likes", count(app, "SELECT COUNT(*) FROM likes")},
         {"comments", count(app, "SELECT COUNT(*) FROM comments")},
         {"open_reports", count(app, "SELECT COUNT(*) FROM reports WHERE status = 'open'")},
+        {"open_verifications", count(app, "SELECT COUNT(*) FROM verification_requests WHERE status = 'open'")},
+        {"verified", count(app, "SELECT COUNT(*) FROM users WHERE verified <> ''")},
         {"active_sessions", count(app, "SELECT COUNT(*) FROM sessions WHERE expires_at > ?1", now_s())},
     });
   });
@@ -68,7 +70,7 @@ void register_admin_routes(httplib::Server& svr, App& app) {
     Stmt q(app.db,
            "SELECT u.id, u.username, u.email, u.display_name, u.role, u.banned, u.created_at, "
            "(SELECT COUNT(*) FROM videos WHERE user_id = u.id), "
-           "(SELECT MAX(created_at) FROM sessions WHERE user_id = u.id) "
+           "(SELECT MAX(created_at) FROM sessions WHERE user_id = u.id), u.verified, u.avatar "
            "FROM users u WHERE u.username LIKE ?1 ESCAPE '\\' OR u.email LIKE ?1 ESCAPE '\\' "
            "ORDER BY u.id DESC LIMIT 200");
     q.bt(1, pat);
@@ -77,7 +79,8 @@ void register_admin_routes(httplib::Server& svr, App& app) {
       arr.push_back({{"id", q.i(0)},       {"username", q.t(1)}, {"email", q.t(2)}, {"owner", q.t(1) == app.cfg.owner},
                      {"display_name", q.t(3)}, {"role", q.t(4)}, {"banned", q.i(5) != 0},
                      {"created_at", q.i(6)}, {"videos", q.i(7)},
-                     {"last_login", q.is_null(8) ? json(nullptr) : json(q.i(8))}});
+                     {"last_login", q.is_null(8) ? json(nullptr) : json(q.i(8))},
+                     {"verified", q.t(9)}, {"avatar", media_url(q.t(10))}});
     send_json(res, json{{"users", arr}});
   });
 
@@ -118,6 +121,68 @@ void register_admin_routes(httplib::Server& svr, App& app) {
     if (q.t(0) == app.cfg.owner) return send_error(res, 403, "The site owner is always an admin");
     Stmt(app.db, "UPDATE users SET role = ?1 WHERE id = ?2").bt(1, role).bi(2, id).run();
     audit(app, admin->id, "set_role_" + role, "@" + q.t(0));
+    send_json(res, json{{"ok", true}});
+  });
+
+  svr.Post(R"(/api/admin/users/(\d+)/verified)", [&](const Request& req, Response& res) {
+    auto admin = require_admin(app, req, res);
+    if (!admin) return;
+    json b;
+    if (!parse_body(req, res, b)) return;
+    auto v = str_field(b, "verified");
+    if (v != "" && v != "personal" && v != "business") return send_error(res, 400, "Unknown checkmark type");
+    auto id = to_id(req.matches[1]);
+    Lock lk(app.db.mu);
+    Stmt q(app.db, "SELECT username FROM users WHERE id = ?1");
+    q.bi(1, id);
+    if (!q.step()) return send_error(res, 404, "User not found");
+    Stmt(app.db, "UPDATE users SET verified = ?1 WHERE id = ?2").bt(1, v).bi(2, id).run();
+    Stmt(app.db, "UPDATE verification_requests SET status = 'approved' WHERE user_id = ?1 AND status = 'open' AND kind = ?2")
+        .bi(1, id).bt(2, v).run();
+    audit(app, admin->id, v.empty() ? "unverify" : "verify_" + v, "@" + q.t(0));
+    send_json(res, json{{"ok", true}});
+  });
+
+  svr.Get("/api/admin/verifications", [&](const Request& req, Response& res) {
+    if (!admin_read(app, req, res)) return;
+    auto status = req.get_param_value("status");
+    if (status != "approved" && status != "denied") status = "open";
+    Lock lk(app.db.mu);
+    Stmt q(app.db,
+           "SELECT r.id, r.kind, r.note, r.status, r.created_at, u.id, u.username, u.display_name, u.email, "
+           "u.verified, u.avatar, u.created_at, (SELECT COUNT(*) FROM follows WHERE followee_id = u.id), "
+           "(SELECT COUNT(*) FROM videos WHERE user_id = u.id) "
+           "FROM verification_requests r JOIN users u ON u.id = r.user_id WHERE r.status = ?1 "
+           "ORDER BY r.created_at DESC LIMIT 200");
+    q.bt(1, status);
+    json arr = json::array();
+    while (q.step())
+      arr.push_back({{"id", q.i(0)}, {"kind", q.t(1)}, {"note", q.t(2)}, {"status", q.t(3)}, {"created_at", q.i(4)},
+                     {"user", {{"id", q.i(5)}, {"username", q.t(6)}, {"display_name", q.t(7)}, {"email", q.t(8)},
+                               {"verified", q.t(9)}, {"avatar", media_url(q.t(10))}, {"joined", q.i(11)},
+                               {"followers", q.i(12)}, {"videos", q.i(13)}}}});
+    send_json(res, json{{"requests", arr}});
+  });
+
+  svr.Post(R"(/api/admin/verifications/(\d+))", [&](const Request& req, Response& res) {
+    auto admin = require_admin(app, req, res);
+    if (!admin) return;
+    json b;
+    if (!parse_body(req, res, b)) return;
+    auto decision = str_field(b, "decision");
+    if (decision != "approve" && decision != "deny") return send_error(res, 400, "Approve or deny");
+    auto id = to_id(req.matches[1]);
+    Lock lk(app.db.mu);
+    Stmt q(app.db,
+           "SELECT r.user_id, r.kind, u.username FROM verification_requests r JOIN users u ON u.id = r.user_id "
+           "WHERE r.id = ?1");
+    q.bi(1, id);
+    if (!q.step()) return send_error(res, 404, "Request not found");
+    Stmt(app.db, "UPDATE verification_requests SET status = ?1 WHERE id = ?2")
+        .bt(1, decision == "approve" ? "approved" : "denied").bi(2, id).run();
+    if (decision == "approve")
+      Stmt(app.db, "UPDATE users SET verified = ?1 WHERE id = ?2").bt(1, q.t(1)).bi(2, q.i(0)).run();
+    audit(app, admin->id, decision == "approve" ? "verify_" + q.t(1) : "deny_verification", "@" + q.t(2));
     send_json(res, json{{"ok", true}});
   });
 

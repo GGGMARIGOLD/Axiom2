@@ -11,7 +11,10 @@
 | Account enumeration | Failed sign-ins take the same time whether or not the account exists (a dummy scrypt hash is checked). |
 | SQL injection | Every query uses prepared statements with bound parameters. Search text is escaped for `LIKE`. |
 | XSS | User text is escaped before it reaches the page, and a strict Content-Security-Policy allows only the site's own scripts and styles (no inline script). |
-| Uploads | File type is decided from the file's bytes (MP4 / WebM signatures), not its name. Files get random names, are capped at 100 MB, and are served with `nosniff`. |
+| Video uploads | File type is decided from the file's bytes, not its name. With ffmpeg, every video is re-encoded (run directly, never through a shell, with a time limit and at most 2 at once), which strips GPS location and camera metadata. Files get random names, are capped at 100 MB, and are served with `nosniff`. |
+| Photo uploads | Avatars and banners are cropped and re-encoded in the browser, then checked again on the server: only real JPEG/PNG bytes are accepted (never SVG), EXIF/GPS and text metadata are stripped, size and dimensions are capped, and old files are deleted when replaced. |
+| Profile links | Website links must be plain http(s) addresses (no `javascript:`), and open with `rel="nofollow noopener noreferrer ugc"`. |
+| Checkmarks | Only admins can give, change or remove a checkmark; users can only *request* one. Every decision is in the audit log. |
 | Owner account | `@marigold` (configurable) is always an admin and can't be demoted, suspended or deleted. The name can only be registered with a random one-time setup code printed in the server terminal, so nobody can claim it first on a public site. |
 | Devices | You can see every signed-in device and sign any of them out. Changing your password signs out every other device. Only a fragment of each session's *hash* is shown, never the token. |
 | Account deletion | Needs your password; deletes your videos' files and everything else you own. |
@@ -31,7 +34,7 @@ These are not done for you yet and matter for a public site:
 - **Email verification and password reset by email** are not built in yet; there's no mail sending.
 - **Content moderation** relies on reports and admins. There's no automatic nudity / violence / copyright scanning.
 - **Rate limits live in memory**, so they reset when the server restarts and aren't shared across several servers.
-- **Uploaded videos aren't re-encoded.** For a large public site, transcode uploads (e.g. with ffmpeg) to strip metadata and normalise formats.
+- **Keep ffmpeg installed on the server** (`make deps` and the Docker image both include it). Without it, MP4/WebM uploads are stored as-is, with their metadata.
 - Have someone experienced review the code before you handle real users' data. No software can promise to be perfectly secure.
 
 ## Reporting a vulnerability

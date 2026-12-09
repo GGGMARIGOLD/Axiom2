@@ -293,11 +293,12 @@ void clear_session_cookie(App& app, Response& res) {
 static json me_json(App& app, int64_t user_id) {
   Lock lk(app.db.mu);
   Stmt q(app.db,
-         "SELECT u.id, u.username, u.display_name, u.bio, u.role FROM users u WHERE u.id = ?1");
+         "SELECT u.id, u.username, u.display_name, u.bio, u.role, u.avatar, u.verified FROM users u WHERE u.id = ?1");
   q.bi(1, user_id);
   if (!q.step()) return json{{"user", nullptr}};
   json j{{"user", {{"id", q.i(0)}, {"username", q.t(1)}, {"display_name", q.t(2)},
-                   {"bio", q.t(3)}, {"role", q.t(4)}, {"owner", q.t(1) == app.cfg.owner}}}};
+                   {"bio", q.t(3)}, {"role", q.t(4)}, {"owner", q.t(1) == app.cfg.owner},
+                   {"avatar", media_url(q.t(5))}, {"verified", q.t(6)}}}};
   Stmt n(app.db, "SELECT COUNT(*) FROM notifications WHERE user_id = ?1 AND seen = 0");
   n.bi(1, user_id);
   n.step();

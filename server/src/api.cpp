@@ -8,6 +8,7 @@
 
 #include "app.hpp"
 #include "crypto.hpp"
+#include "media.hpp"
 
 namespace axiom {
 namespace fs = std::filesystem;
@@ -20,7 +21,7 @@ constexpr const char* kVideoSelect =
     "(SELECT COUNT(*) FROM comments c WHERE c.video_id = v.id), "
     "EXISTS(SELECT 1 FROM likes l WHERE l.video_id = v.id AND l.user_id = ?1), "
     "EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = ?1 AND f.followee_id = u.id), "
-    "u.id "
+    "u.id, v.poster, u.avatar, u.verified "
     "FROM videos v JOIN users u ON u.id = v.user_id WHERE u.banned = 0 ";
 
 json video_json(const Stmt& q, int64_t me) {
@@ -29,7 +30,9 @@ json video_json(const Stmt& q, int64_t me) {
               {"caption", q.t(2)},
               {"created_at", q.i(3)},
               {"views", q.i(4)},
-              {"author", {{"username", q.t(5)}, {"display_name", q.t(6)}}},
+              {"poster", media_url(q.t(12))},
+              {"author", {{"username", q.t(5)}, {"display_name", q.t(6)}, {"avatar", media_url(q.t(13))},
+                          {"verified", q.t(14)}}},
               {"likes", q.i(7)},
               {"comments", q.i(8)},
               {"liked", q.i(9) != 0},
@@ -66,13 +69,6 @@ std::string like_pattern(const std::string& s) {
   return out + "%";
 }
 
-// Checks the file's real bytes, not its name or the browser's claim.
-std::string sniff_video(const std::string& data) {
-  if (data.size() > 12 && data.compare(4, 4, "ftyp") == 0) return "video/mp4";
-  if (data.size() > 4 && data.compare(0, 4, "\x1A\x45\xDF\xA3") == 0) return "video/webm";
-  return "";
-}
-
 bool video_exists(App& app, int64_t id) {
   Lock lk(app.db.mu);
   Stmt q(app.db, "SELECT 1 FROM videos WHERE id = ?1");
@@ -81,6 +77,12 @@ bool video_exists(App& app, int64_t id) {
 }
 
 }  // namespace
+
+void remove_media(App& app, const std::string& file) {
+  if (file.empty() || file.find('/') != std::string::npos || file.find("..") != std::string::npos) return;
+  std::error_code ec;
+  fs::remove(fs::path(app.cfg.media_dir()) / file, ec);
+}
 
 void audit(App& app, int64_t admin_id, const std::string& action, const std::string& target) {
   Lock lk(app.db.mu);
@@ -132,36 +134,60 @@ void register_api_routes(httplib::Server& svr, App& app) {
   svr.Post("/api/videos", [&](const Request& req, Response& res) {
     auto u = require_user(app, req, res);
     if (!u) return;
-    if (!app.limiter.hit("upload:" + std::to_string(u->id), 20, 3600))
-      return send_error(res, 429, "Upload limit reached (20 per hour)");
     if (!req.is_multipart_form_data() || !req.has_file("file"))
       return send_error(res, 400, "Attach a video file");
     auto file = req.get_file_value("file");
     if (file.content.empty()) return send_error(res, 400, "The file is empty");
     if (file.content.size() > app.cfg.max_upload_mb * 1024 * 1024)
-      return send_error(res, 413, "Video is too large");
-    auto mime = sniff_video(file.content);
-    if (mime.empty()) return send_error(res, 415, "Only MP4 and WebM videos are supported");
+      return send_error(res, 413, "Video is too large (max " + std::to_string(app.cfg.max_upload_mb) + " MB)");
+    auto kind = media::sniff_video(file.content);
+    if (kind.empty())
+      return send_error(res, 415, "That file isn't a supported video. Use MP4, MOV, M4V, WebM or MKV.");
+    if (!app.limiter.hit("upload:" + std::to_string(u->id), 20, 3600))
+      return send_error(res, 429, "Upload limit reached (20 per hour)");
     std::string caption;
     if (req.has_file("caption")) caption = clean_text(req.get_file_value("caption").content, 300, true);
 
-    auto name = crypto::random_token(18) + (mime == "video/mp4" ? ".mp4" : ".webm");
-    auto path = fs::path(app.cfg.media_dir()) / name;
-    {
-      std::ofstream out(path, std::ios::binary);
+    auto id = crypto::random_token(18);
+    std::string name, poster, mime;
+    std::error_code ec;
+    if (app.has_ffmpeg) {
+      // Re-encode: plays everywhere, strips location/camera metadata, makes a poster frame.
+      if (app.transcoding.fetch_add(1) >= 2) {
+        app.transcoding--;
+        return send_error(res, 503, "The server is busy processing other videos. Try again in a minute.");
+      }
+      auto tmp = fs::path(app.cfg.tmp_dir()) / (id + ".upload");
+      {
+        std::ofstream out(tmp, std::ios::binary);
+        out.write(file.content.data(), static_cast<std::streamsize>(file.content.size()));
+      }
+      auto mp4 = fs::path(app.cfg.media_dir()) / (id + ".mp4");
+      auto jpg = fs::path(app.cfg.media_dir()) / (id + ".jpg");
+      bool ok = media::transcode(tmp.string(), mp4.string(), jpg.string());
+      fs::remove(tmp, ec);
+      app.transcoding--;
+      if (!ok) return send_error(res, 422, "We couldn't process that video. Try exporting it as MP4 and upload again.");
+      name = id + ".mp4";
+      mime = "video/mp4";
+      if (fs::exists(jpg, ec)) poster = id + ".jpg";
+    } else {
+      name = id + (kind == "mp4" ? ".mp4" : ".webm");
+      mime = kind == "mp4" ? "video/mp4" : "video/webm";
+      std::ofstream out(fs::path(app.cfg.media_dir()) / name, std::ios::binary);
       out.write(file.content.data(), static_cast<std::streamsize>(file.content.size()));
       if (!out) return send_error(res, 500, "Could not save the file");
     }
     try {
       Lock lk(app.db.mu);
       Stmt ins(app.db,
-               "INSERT INTO videos (user_id, file, mime, caption, created_at) VALUES (?1, ?2, ?3, ?4, ?5)");
-      ins.bi(1, u->id).bt(2, name).bt(3, mime).bt(4, caption).bi(5, now_s());
+               "INSERT INTO videos (user_id, file, mime, caption, poster, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
+      ins.bi(1, u->id).bt(2, name).bt(3, mime).bt(4, caption).bt(5, poster).bi(6, now_s());
       ins.run();
       send_json(res, json{{"id", app.db.last_id()}}, 201);
     } catch (...) {
-      std::error_code ec;
-      fs::remove(path, ec);
+      remove_media(app, name);
+      remove_media(app, poster);
       throw;
     }
   });
@@ -170,20 +196,21 @@ void register_api_routes(httplib::Server& svr, App& app) {
     auto u = require_user(app, req, res);
     if (!u) return;
     auto id = to_id(req.matches[1]);
-    std::string file;
+    std::string file, poster;
     int64_t owner = 0;
     {
       Lock lk(app.db.mu);
-      Stmt q(app.db, "SELECT user_id, file FROM videos WHERE id = ?1");
+      Stmt q(app.db, "SELECT user_id, file, poster FROM videos WHERE id = ?1");
       q.bi(1, id);
       if (!q.step()) return send_error(res, 404, "Video not found");
       owner = q.i(0);
       file = q.t(1);
+      poster = q.t(2);
       if (owner != u->id && !u->admin()) return send_error(res, 403, "You can only delete your own videos");
       Stmt(app.db, "DELETE FROM videos WHERE id = ?1").bi(1, id).run();
     }
-    std::error_code ec;
-    fs::remove(fs::path(app.cfg.media_dir()) / file, ec);
+    remove_media(app, file);
+    remove_media(app, poster);
     if (owner != u->id) audit(app, u->id, "delete_video", "video " + std::to_string(id));
     send_json(res, json{{"ok", true}});
   });
@@ -219,7 +246,7 @@ void register_api_routes(httplib::Server& svr, App& app) {
     bool admin = u && u->admin();
     Lock lk(app.db.mu);
     Stmt q(app.db,
-           "SELECT c.id, c.body, c.created_at, u.username, u.display_name, c.user_id, v.user_id "
+           "SELECT c.id, c.body, c.created_at, u.username, u.display_name, c.user_id, v.user_id, u.avatar, u.verified "
            "FROM comments c JOIN users u ON u.id = c.user_id JOIN videos v ON v.id = c.video_id "
            "WHERE c.video_id = ?1 AND u.banned = 0 ORDER BY c.id DESC LIMIT 200");
     q.bi(1, to_id(req.matches[1]));
@@ -228,7 +255,8 @@ void register_api_routes(httplib::Server& svr, App& app) {
       arr.push_back({{"id", q.i(0)},
                      {"body", q.t(1)},
                      {"created_at", q.i(2)},
-                     {"author", {{"username", q.t(3)}, {"display_name", q.t(4)}}},
+                     {"author", {{"username", q.t(3)}, {"display_name", q.t(4)}, {"avatar", media_url(q.t(7))},
+                                 {"verified", q.t(8)}}},
                      {"can_delete", me && (q.i(5) == me || q.i(6) == me || admin)}});
     send_json(res, json{{"comments", arr}});
   });
@@ -298,7 +326,8 @@ void register_api_routes(httplib::Server& svr, App& app) {
            "(SELECT COUNT(*) FROM follows WHERE followee_id = u.id), "
            "(SELECT COUNT(*) FROM follows WHERE follower_id = u.id), "
            "(SELECT COUNT(*) FROM likes l JOIN videos v ON v.id = l.video_id WHERE v.user_id = u.id), "
-           "EXISTS(SELECT 1 FROM follows WHERE follower_id = ?2 AND followee_id = u.id) "
+           "EXISTS(SELECT 1 FROM follows WHERE follower_id = ?2 AND followee_id = u.id), "
+           "u.avatar, u.banner, u.website, u.location, u.accent, u.verified "
            "FROM users u WHERE u.username = ?1 AND u.banned = 0");
     q.bt(1, std::string(req.matches[1])).bi(2, me);
     if (!q.step()) return send_error(res, 404, "User not found");
@@ -306,7 +335,9 @@ void register_api_routes(httplib::Server& svr, App& app) {
     json user{{"username", q.t(1)},  {"display_name", q.t(2)}, {"bio", q.t(3)},
               {"joined", q.i(4)},    {"admin", q.t(5) == "admin"}, {"owner", q.t(1) == app.cfg.owner},
               {"followers", q.i(6)}, {"following_count", q.i(7)}, {"likes", q.i(8)},
-              {"following", q.i(9) != 0}, {"is_me", uid == me}};
+              {"following", q.i(9) != 0}, {"is_me", uid == me},
+              {"avatar", media_url(q.t(10))}, {"banner", media_url(q.t(11))}, {"website", q.t(12)},
+              {"location", q.t(13)}, {"accent", q.t(14)}, {"verified", q.t(15)}};
     std::string sql = std::string(kVideoSelect) + "AND v.user_id = ?2 ORDER BY v.id DESC LIMIT 120";
     Stmt v(app.db, sql.c_str());
     v.bi(1, me).bi(2, uid);
@@ -344,20 +375,6 @@ void register_api_routes(httplib::Server& svr, App& app) {
     send_json(res, json{{"videos", video_list(q, me)}});
   });
 
-  svr.Put("/api/me", [&](const Request& req, Response& res) {
-    auto u = require_user(app, req, res);
-    if (!u) return;
-    json b;
-    if (!parse_body(req, res, b)) return;
-    auto name = clean_text(str_field(b, "display_name"), 40, false);
-    auto bio = clean_text(str_field(b, "bio"), 160, false);
-    if (name.empty()) return send_error(res, 400, "Display name can't be empty");
-    Lock lk(app.db.mu);
-    Stmt(app.db, "UPDATE users SET display_name = ?1, bio = ?2 WHERE id = ?3")
-        .bt(1, name).bt(2, bio).bi(3, u->id).run();
-    send_json(res, json{{"ok", true}});
-  });
-
   // ---------- discovery ----------
   svr.Get("/api/search", [&](const Request& req, Response& res) {
     auto me = me_id(app, req);
@@ -366,11 +383,13 @@ void register_api_routes(httplib::Server& svr, App& app) {
     auto pat = like_pattern(term);
     Lock lk(app.db.mu);
     Stmt users(app.db,
-               "SELECT username, display_name FROM users WHERE banned = 0 AND "
+               "SELECT username, display_name, avatar, verified FROM users WHERE banned = 0 AND "
                "(username LIKE ?1 ESCAPE '\\' OR display_name LIKE ?1 ESCAPE '\\') LIMIT 12");
     users.bt(1, pat);
     json ua = json::array();
-    while (users.step()) ua.push_back({{"username", users.t(0)}, {"display_name", users.t(1)}});
+    while (users.step())
+      ua.push_back({{"username", users.t(0)}, {"display_name", users.t(1)}, {"avatar", media_url(users.t(2))},
+                    {"verified", users.t(3)}});
     std::string sql = std::string(kVideoSelect) +
                       "AND (v.caption LIKE ?2 ESCAPE '\\' OR u.username LIKE ?2 ESCAPE '\\') "
                       "ORDER BY v.id DESC LIMIT 48";

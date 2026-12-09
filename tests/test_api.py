@@ -18,6 +18,33 @@ import requests
 HERE = os.path.dirname(os.path.abspath(__file__))
 MP4 = os.path.join(HERE, "fixtures", "sample.mp4")
 WEBM = os.path.join(HERE, "fixtures", "sample.webm")
+MOV = os.path.join(HERE, "fixtures", "sample.mov")
+
+
+def jpeg_with_gps():
+    """A tiny valid JPEG with a fake EXIF/GPS block that must be stripped."""
+    import io
+    try:
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (20, 120, 255)).save(buf, "JPEG")
+        data = buf.getvalue()
+    except ImportError:
+        data = bytes.fromhex("ffd8ffdb004300" + "01" * 64 + "ffd9")
+    secret = b"Exif\x00\x00GPS-SECRET-33.44-112.07"
+    app1 = b"\xff\xe1" + (len(secret) + 2).to_bytes(2, "big") + secret
+    return data[:2] + app1 + data[2:]
+
+
+def png_with_text():
+    import struct
+    import zlib
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    raw = b"".join(b"\x00" + b"\x1a\x7c\xff" * 8 for _ in range(8))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 8, 8, 8, 2, 0, 0, 0))
+            + chunk(b"tEXt", b"Comment\x00PNG-SECRET-HOME-ADDRESS") + chunk(b"IDAT", zlib.compress(raw))
+            + chunk(b"IEND", b""))
 
 passed = 0
 failed = 0
@@ -196,6 +223,64 @@ def main():
     check("action recorded in audit log", any(e["action"] == "suspend_user" for e in audit))
     alice.post(f"/api/admin/users/{bob_id}/ban", json={"banned": False})
     check("restored user can sign in", bob.login(bob_name, pw).status_code == 200)
+
+    print("Uploads: formats and privacy")
+    r = alice.post("/api/videos", files={"file": ("phone.mov", open(MOV, "rb"), "video/quicktime"), "caption": (None, "from my phone")})
+    check("MOV (phone) upload accepted", r.status_code == 201, r.text)
+    if r.status_code == 201:
+        mv = alice.get(f"/api/videos/{r.json()['id']}").json()
+        body = requests.get(a.base + mv["url"]).content
+        check("location and camera metadata removed from video",
+              b"33.4484" not in body and b"SECRET-CAMERA" not in body)
+        if "ffmpeg found" in (open(a.log).read() if a.log and os.path.exists(a.log) else ""):
+            check("converted to MP4 with a poster frame", mv["url"].endswith(".mp4") and mv["poster"].endswith(".jpg"), mv)
+
+    print("Channel customization")
+    r = alice.post("/api/me/avatar", files={"file": ("me.jpg", jpeg_with_gps(), "image/jpeg")})
+    check("avatar photo uploaded", r.status_code == 200, r.text)
+    av = r.json().get("url", "")
+    img = requests.get(a.base + av)
+    check("avatar served as JPEG", img.status_code == 200 and img.headers["Content-Type"] == "image/jpeg")
+    check("GPS/EXIF removed from avatar", b"GPS-SECRET" not in img.content and img.content[:2] == b"\xff\xd8")
+    r = alice.post("/api/me/banner", files={"file": ("b.png", png_with_text(), "image/png")})
+    check("banner photo uploaded", r.status_code == 200, r.text)
+    check("text metadata removed from PNG banner", b"PNG-SECRET" not in requests.get(a.base + r.json()["url"]).content)
+    r = alice.post("/api/me/avatar", files={"file": ("x.svg", b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>", "image/svg+xml")})
+    check("SVG (script-capable) images refused", r.status_code == 415, r.text)
+    r = alice.s.post(alice.url("/api/me/avatar"), files={"file": ("me.jpg", jpeg_with_gps(), "image/jpeg")})
+    check("photo upload needs CSRF token", r.status_code == 403, r.text)
+    r = alice.put("/api/me", {"display_name": "Alice A.", "bio": "Line one", "website": "alice.example.com",
+                              "location": "Phoenix, AZ", "accent": "teal", "verified": "business", "role": "admin"})
+    check("profile fields saved; website gets https://", r.status_code == 200 and r.json()["website"] == "https://alice.example.com", r.text)
+    prof = requests.get(a.base + f"/api/users/{alice_name}").json()
+    check("profile shows photos, website, location, colour",
+          prof["avatar"] and prof["banner"] and prof["location"] == "Phoenix, AZ" and prof["accent"] == "teal", prof)
+    check("users can't give themselves a checkmark", prof["verified"] == "", prof["verified"])
+    r = alice.put("/api/me", {"display_name": "A", "bio": "", "website": "javascript:alert(1)"})
+    check("dangerous website link refused", r.status_code == 400, r.text)
+    old_av = av
+    r = alice.delete("/api/me/avatar")
+    check("avatar removed", r.status_code == 200 and requests.get(a.base + old_av).status_code == 404)
+
+    print("Verification checkmarks")
+    r = bob.post("/api/me/verification", json={"kind": "business", "note": "Bob's Bakery, Phoenix. Official account."})
+    check("verification request sent", r.status_code == 200, r.text)
+    r = bob.post("/api/admin/verifications/1", json={"decision": "approve"})
+    check("non-admin can't approve requests", r.status_code == 403, r.text)
+    reqs = alice.get("/api/admin/verifications").json()["requests"]
+    mine = [x for x in reqs if x["user"]["username"] == bob_name]
+    check("admin sees the request", len(mine) == 1 and mine[0]["kind"] == "business", reqs)
+    r = alice.post(f"/api/admin/verifications/{mine[0]['id']}", json={"decision": "approve"})
+    check("admin approves", r.status_code == 200, r.text)
+    check("gold (business) checkmark on profile", requests.get(a.base + f"/api/users/{bob_name}").json()["verified"] == "business")
+    r = alice.post(f"/api/admin/users/{bob_id}/verified", json={"verified": "personal"})
+    check("admin switches to blue (personal)", r.status_code == 200, r.text)
+    vids = requests.get(a.base + "/api/search", params={"q": alice_name}).json()
+    bob.post(f"/api/videos/{vid}/comments", json={"body": "verified comment"})
+    cm = requests.get(a.base + f"/api/videos/{vid}/comments").json()["comments"]
+    check("checkmark shows on comments", any(c["author"]["username"] == bob_name and c["author"]["verified"] == "personal" for c in cm))
+    r = alice.post(f"/api/admin/users/{bob_id}/verified", json={"verified": "gold-star"})
+    check("unknown checkmark type refused", r.status_code == 400, r.text)
 
     print("Notifications")
     s = alice.refresh()

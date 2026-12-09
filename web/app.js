@@ -19,7 +19,13 @@
   };
   const date = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—');
   const hue = (name) => { let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return 'c' + (h % 6); };
-  const avatar = (name, size = '') => `<span class="av ${size} ${hue(name)}" aria-hidden="true">${esc(String(name || '?')[0])}</span>`;
+  const avatar = (name, size = '', url = '') => (url
+    ? `<img class="av ${size}" src="${esc(url)}" alt="" loading="lazy">`
+    : `<span class="av ${size} ${hue(name)}" aria-hidden="true">${esc(String(name || '?')[0])}</span>`);
+  // Blue checkmark = verified personal account, gold = verified business account.
+  const check = (kind) => (kind === 'personal' || kind === 'business'
+    ? `<svg class="vf vf-${kind}" viewBox="0 0 24 24" role="img" aria-label="Verified ${kind} account"><title>Verified ${kind} account</title><path d="M12 1.5l2.4 1.8 3-.2.9 2.9 2.5 1.7-.9 2.9.9 2.9-2.5 1.7-.9 2.9-3-.2L12 22.5l-2.4-1.8-3 .2-.9-2.9-2.5-1.7.9-2.9-.9-2.9 2.5-1.7.9-2.9 3 .2z"/><path class="tick" d="M10.6 15.6 7.3 12.3l1.4-1.4 1.9 1.9 4.7-4.7 1.4 1.4z"/></svg>`
+    : '');
   const richText = (s) => esc(s)
     .replace(/#([A-Za-z0-9_]{1,40})/g, '<a class="tag" href="#/discover?tag=$1">#$1</a>')
     .replace(/(^|\s)@([a-z0-9_.]{3,24})/g, '$1<a class="tag" href="#/@$2">@$2</a>');
@@ -104,7 +110,7 @@
     if (me) {
       tr.innerHTML = `<a class="btn ghost" href="#/upload">${I.upload.replace('<svg', '<svg width="18" height="18"')} Upload</a>
         <a class="icon-btn bell" href="#/inbox" aria-label="Inbox" title="Inbox"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M12 22a2.5 2.5 0 0 0 2.4-2h-4.8a2.5 2.5 0 0 0 2.4 2zm7-6V11a7 7 0 0 0-5.5-6.8V3a1.5 1.5 0 0 0-3 0v1.2A7 7 0 0 0 5 11v5l-2 2v1h18v-1z"/></svg><span class="badge-n" data-badge hidden></span></a>
-        <a class="me-chip" href="#/@${esc(me.username)}" title="Your Channel">${avatar(me.display_name, 'sm')}<b>${esc(me.display_name)}</b></a>
+        <a class="me-chip" href="#/@${esc(me.username)}" title="Your Channel">${avatar(me.display_name, 'sm', me.avatar)}<b>${esc(me.display_name)}</b>${check(me.verified)}</a>
         <a class="icon-btn" href="#/settings" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3h-4l-.4 2.9c-.6.2-1.2.6-1.7 1l-2.5-1-2 3.5L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1c.5.4 1.1.8 1.7 1L11 21h4l.4-2.9c.6-.2 1.2-.6 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z"/></svg></a>`;
     } else {
       tr.innerHTML = '<button class="btn ghost" data-auth="signup">Sign up</button><button class="btn" data-auth="login">Sign in</button>';
@@ -224,18 +230,18 @@
 
   const playerHtml = (v) => `
     <div class="player">
-      <video src="${esc(v.url)}" loop playsinline preload="metadata" ${muted ? 'muted' : ''}></video>
+      <video src="${esc(v.url)}" ${v.poster ? `poster="${esc(v.poster)}"` : ''} loop playsinline preload="metadata" ${muted ? 'muted' : ''}></video>
       <div class="shade"></div>
       <button class="mute" data-act="mute" aria-label="${muted ? 'Unmute' : 'Mute'}">${muted ? I.mute : I.sound}</button>
       <div class="paused" hidden>${I.play}</div>
-      <div class="info"><a class="handle" href="#/@${esc(v.author.username)}">@${esc(v.author.username)}</a> <span class="muted">· ${ago(v.created_at)}</span>
+      <div class="info"><a class="handle" href="#/@${esc(v.author.username)}">@${esc(v.author.username)}${check(v.author.verified)}</a> <span class="muted">· ${ago(v.created_at)}</span>
         ${v.caption ? `<p>${richText(v.caption)}</p>` : ''}</div>
       <div class="progress"><i></i></div>
     </div>`;
 
   const railHtml = (v) => `
     <div class="rail">
-      <div class="who"><a href="#/@${esc(v.author.username)}" title="${esc(v.author.display_name)}">${avatar(v.author.display_name)}</a>
+      <div class="who"><a href="#/@${esc(v.author.username)}" title="${esc(v.author.display_name)}">${avatar(v.author.display_name, '', v.author.avatar)}</a>
         ${v.mine ? '' : `<button class="fol ${v.following ? 'done' : ''}" data-follow="${esc(v.author.username)}" aria-label="${v.following ? 'Unfollow' : 'Follow'} @${esc(v.author.username)}">${v.following ? '✓' : '+'}</button>`}</div>
       <button class="act ${v.liked ? 'liked' : ''}" data-act="like" aria-label="Like"><span class="ic">${I.heart}</span><span class="n">${fmt(v.likes)}</span></button>
       <button class="act" data-act="comment" aria-label="Comments"><span class="ic">${I.chat}</span><span class="n">${fmt(v.comments)}</span></button>
@@ -244,8 +250,8 @@
     </div>`;
 
   const tileHtml = (v) => `<a class="tile" href="#/v/${v.id}" data-preview>
-      <video src="${esc(v.url)}#t=0.1" muted loop playsinline preload="metadata"></video>
-      <span class="meta"><span>@${esc(v.author ? v.author.username : '')}</span><span>♥ ${fmt(v.likes)}</span></span></a>`;
+      <video src="${esc(v.url)}${v.poster ? '' : '#t=0.1'}" ${v.poster ? `poster="${esc(v.poster)}" preload="none"` : 'preload="metadata"'} muted loop playsinline></video>
+      <span class="meta"><span>@${esc(v.author ? v.author.username : '')}${v.author ? check(v.author.verified) : ''}</span><span>♥ ${fmt(v.likes)}</span></span></a>`;
 
   // Videos currently on screen, by id, so actions can update their counts.
   const videos = new Map();
@@ -369,8 +375,8 @@
       const { comments } = await api(`/api/videos/${commentVideo}/comments`);
       if ($('#drawerTitle') && commentTarget.list === $('#drawerBody')) $('#drawerTitle').textContent = `${comments.length} comment${comments.length === 1 ? '' : 's'}`;
       list.innerHTML = comments.length ? comments.map((c) => `
-        <div class="cm">${`<a href="#/@${esc(c.author.username)}">${avatar(c.author.display_name, 'sm')}</a>`}
-          <div class="txt"><b>${esc(c.author.display_name)}</b> <small>@${esc(c.author.username)} · ${ago(c.created_at)}</small><p>${richText(c.body)}</p></div>
+        <div class="cm">${`<a href="#/@${esc(c.author.username)}">${avatar(c.author.display_name, 'sm', c.author.avatar)}</a>`}
+          <div class="txt"><b>${esc(c.author.display_name)}${check(c.author.verified)}</b> <small>@${esc(c.author.username)} · ${ago(c.created_at)}</small><p>${richText(c.body)}</p></div>
           ${c.can_delete ? `<button class="del" data-del-comment="${c.id}">Delete</button>` : ''}</div>`).join('')
         : '<div class="empty"><p>No comments yet. Start the conversation.</p></div>';
     } catch (err) { list.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
@@ -599,7 +605,7 @@
       if (term) {
         const d = await api('/api/search?q=' + encodeURIComponent(term));
         d.videos.forEach((v) => videos.set(String(v.id), v));
-        $('#res').innerHTML = (d.users.length ? `<h2>Creators</h2><div class="people">${d.users.map((u) => `<a class="person" href="#/@${esc(u.username)}">${avatar(u.display_name)}<span><b>${esc(u.display_name)}</b><small>@${esc(u.username)}</small></span></a>`).join('')}</div>` : '')
+        $('#res').innerHTML = (d.users.length ? `<h2>Creators</h2><div class="people">${d.users.map((u) => `<a class="person" href="#/@${esc(u.username)}">${avatar(u.display_name, '', u.avatar)}<span><b>${esc(u.display_name)}${check(u.verified)}</b><small>@${esc(u.username)}</small></span></a>`).join('')}</div>` : '')
           + `<h2>Videos</h2>` + (d.videos.length ? `<div class="grid">${d.videos.map(tileHtml).join('')}</div>` : '<p class="muted">No videos match. Try a different word or tag.</p>');
       } else {
         let next = 0;
@@ -624,8 +630,8 @@
     }
     view.innerHTML = `<div class="page"><h1>Upload a video</h1>
       <div class="upload">
-        <label class="drop" id="drop"><input type="file" id="file" accept="video/mp4,video/webm" hidden>
-          <span>${I.upload}<b>Choose a video</b><span class="muted">or drag and drop it here<br>MP4 or WebM · up to 100 MB<br>Vertical 9:16 looks best</span></span></label>
+        <label class="drop" id="drop"><input type="file" id="file" accept="video/*,.mp4,.mov,.m4v,.webm,.mkv" hidden>
+          <span>${I.upload}<b>Choose a video</b><span class="muted">or drag and drop it here<br>MP4, MOV, WebM or MKV · up to 100 MB<br>Vertical 9:16 looks best</span></span></label>
         <div class="form-col">
           <div class="card">
             <label class="field"><span>Caption</span><textarea id="cap" rows="4" maxlength="300" placeholder="Describe your video. Add #tags and @mentions."></textarea><small id="capCount">0 / 300</small></label>
@@ -642,8 +648,9 @@
     const pick = (f) => {
       $('#upErr').textContent = '';
       if (!f) return;
-      if (!/^video\/(mp4|webm)$/.test(f.type)) { $('#upErr').textContent = 'Choose an MP4 or WebM video.'; return; }
-      if (f.size > 100 * 1024 * 1024) { $('#upErr').textContent = 'That video is over 100 MB.'; return; }
+      const okExt = /\.(mp4|mov|m4v|webm|mkv)$/i.test(f.name);
+      if (!(f.type.startsWith('video/') || okExt)) { $('#upErr').textContent = `"${f.name}" isn't a video. Choose an MP4, MOV, WebM or MKV file.`; return; }
+      if (f.size > 100 * 1024 * 1024) { $('#upErr').textContent = `That video is ${(f.size / 1048576).toFixed(0)} MB. The limit is 100 MB.`; return; }
       file = f;
       const old = $('video', drop);
       if (old) { URL.revokeObjectURL(old.src); old.remove(); }
@@ -671,13 +678,20 @@
         if (!e.lengthComputable) return;
         const p = Math.round((e.loaded / e.total) * 100);
         $('#progBar').style.width = p + '%';
-        $('#progTxt').textContent = `Uploading… ${p}%`;
+        $('#progTxt').textContent = p < 100 ? `Uploading… ${p}%` : 'Processing your video… this can take up to a minute.';
       };
       xhr.onload = () => {
         let d = {};
         try { d = JSON.parse(xhr.responseText); } catch { /* ignore */ }
-        if (xhr.status === 201) { toast('Posted!'); location.hash = '#/v/' + d.id; }
-        else { $('#upErr').textContent = d.error || 'Upload failed'; $('#postBtn').disabled = false; $('#prog').hidden = true; }
+        if (xhr.status === 201) { toast('Posted!'); location.hash = '#/v/' + d.id; return; }
+        const why = d.error
+          || (xhr.status === 401 ? 'Your session ended. Sign in again, then retry.'
+            : xhr.status === 413 ? 'That file is too large for the server.'
+              : xhr.status === 502 || xhr.status === 504 ? 'The connection timed out while uploading. Try a shorter or smaller video.'
+                : `Upload failed (error ${xhr.status}).`);
+        $('#upErr').textContent = why;
+        if (xhr.status === 401) openAuth('login');
+        $('#postBtn').disabled = false; $('#prog').hidden = true;
       };
       xhr.onerror = () => { $('#upErr').textContent = 'Network error. Try again.'; $('#postBtn').disabled = false; $('#prog').hidden = true; };
       xhr.send(fd);
@@ -693,13 +707,19 @@
     }
     const showLiked = tab === 'liked' && u.is_me;
     const badge = u.owner ? '<span class="badge">Owner</span>' : u.admin ? '<span class="badge">Admin</span>' : '';
+    const site = u.website ? (() => { try { return new URL(u.website); } catch { return null; } })() : null;
+    const meta = [
+      u.location ? `<span><svg viewBox="0 0 24 24"><path d="M12 2a7 7 0 0 1 7 7c0 5-7 13-7 13S5 14 5 9a7 7 0 0 1 7-7zm0 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>${esc(u.location)}</span>` : '',
+      site && /^https?:$/.test(site.protocol) ? `<a class="tag" href="${esc(site.href)}" target="_blank" rel="nofollow noopener noreferrer ugc"><svg viewBox="0 0 24 24"><path d="M10.6 13.4a1 1 0 0 1 0-1.4l3.5-3.5a1 1 0 1 1 1.4 1.4L12 13.4a1 1 0 0 1-1.4 0zM7 17a3 3 0 0 1 0-4.2l2-2 1.4 1.4-2 2a1 1 0 0 0 1.4 1.4l2-2 1.4 1.4-2 2A3 3 0 0 1 7 17zm6.6-5.4-1.4-1.4 2-2a1 1 0 0 0-1.4-1.4l-2 2-1.4-1.4 2-2a3 3 0 0 1 4.2 4.2z"/></svg>${esc(site.host + (site.pathname === '/' ? '' : site.pathname))}</a>` : '',
+      `<span>Joined ${date(u.joined)}</span>`,
+    ].filter(Boolean).join('');
     view.innerHTML = `<div class="page">
-      <div class="prof-banner" aria-hidden="true"></div>
-      <div class="prof-head with-banner">${avatar(u.display_name, 'lg')}
-        <div>${u.is_me ? '<p class="eyebrow">Your Channel</p>' : ''}<h1>${esc(u.display_name)}${badge}</h1><div class="handle">@${esc(u.username)}</div>
-          ${u.is_me ? '<a class="btn ghost" href="#/settings">Edit channel</a> <a class="btn" href="#/upload">Upload</a>' : `<button class="btn ${u.following ? 'ghost' : ''}" data-follow="${esc(u.username)}">${u.following ? 'Following' : 'Follow'}</button>`}
+      <div class="prof-banner acc-${esc(u.accent || 'blue')}" aria-hidden="true">${u.banner ? `<img src="${esc(u.banner)}" alt="">` : ''}</div>
+      <div class="prof-head with-banner">${avatar(u.display_name, 'lg', u.avatar)}
+        <div>${u.is_me ? '<p class="eyebrow">Your Channel</p>' : ''}<h1>${esc(u.display_name)}${check(u.verified)}${badge}</h1><div class="handle">@${esc(u.username)}</div>
+          ${u.is_me ? '<a class="btn ghost" href="#/settings">Customize channel</a> <a class="btn" href="#/upload">Upload</a>' : `<button class="btn ${u.following ? 'ghost' : ''}" data-follow="${esc(u.username)}">${u.following ? 'Following' : 'Follow'}</button>`}
           <div class="stats"><span><b>${fmt(u.following_count)}</b><span>Following</span></span><span><b>${fmt(u.followers)}</b><span>Followers</span></span><span><b>${fmt(u.likes)}</b><span>Likes</span></span></div>
-          ${u.bio ? `<p>${richText(u.bio)}</p>` : ''}<small class="muted">Joined ${date(u.joined)}</small></div></div>
+          ${u.bio ? `<p class="bio">${richText(u.bio)}</p>` : ''}<div class="prof-meta">${meta}</div></div></div>
       <div class="tabs"><a href="#/@${esc(u.username)}" class="${showLiked ? '' : 'on'}">Videos</a>${u.is_me ? `<a href="#/@${esc(u.username)}/liked" class="${showLiked ? 'on' : ''}">Liked</a>` : ''}</div>
       <div id="pgrid"></div></div>`;
     let list = u.videos;
@@ -726,11 +746,11 @@
       $('#notes').innerHTML = emptyState(NOTE_ICON.like, 'No activity yet', 'When people like or comment on your videos, or follow you, you\'ll see it here.', '<a class="btn" href="#/upload">Upload a video</a>');
     } else {
       $('#notes').innerHTML = list.map((n) => {
-        const who = `<a href="#/@${esc(n.actor.username)}"><b>${esc(n.actor.display_name)}</b></a>`;
+        const who = `<a href="#/@${esc(n.actor.username)}"><b>${esc(n.actor.display_name)}${check(n.actor.verified)}</b></a>`;
         const what = n.type === 'like' ? 'liked your video' : n.type === 'comment' ? 'commented:' : 'started following you';
-        const side = n.video ? `<a class="thumb" href="#/v/${n.video.id}"><video src="${esc(n.video.url)}#t=0.1" muted preload="metadata"></video></a>`
+        const side = n.video ? `<a class="thumb" href="#/v/${n.video.id}">${n.video.poster ? `<img src="${esc(n.video.poster)}" alt="">` : `<video src="${esc(n.video.url)}#t=0.1" muted preload="metadata"></video>`}</a>`
           : n.type === 'follow' ? `<button class="btn small ${n.following ? 'ghost' : ''}" data-follow="${esc(n.actor.username)}">${n.following ? 'Following' : 'Follow back'}</button>` : '';
-        return `<div class="note ${n.seen ? '' : 'new'}">${NOTE_ICON[n.type] || ''}<a href="#/@${esc(n.actor.username)}">${avatar(n.actor.display_name)}</a>
+        return `<div class="note ${n.seen ? '' : 'new'}">${NOTE_ICON[n.type] || ''}<a href="#/@${esc(n.actor.username)}">${avatar(n.actor.display_name, '', n.actor.avatar)}</a>
           <div class="txt"><p>${who} ${what} ${n.type === 'comment' ? `<span class="quote">${esc(n.text)}</span>` : ''}</p><small>${ago(n.created_at)}</small></div>${side}</div>`;
       }).join('');
     }
@@ -739,16 +759,52 @@
     }
   }
 
-  function viewSettings() {
+  const ACCENTS = [['blue', 'Axiom blue'], ['sky', 'Sky'], ['indigo', 'Indigo'], ['teal', 'Teal'], ['silver', 'Silver'], ['midnight', 'Midnight']];
+
+  async function viewSettings() {
     if (!me) {
       view.innerHTML = emptyState(I.lock, 'Sign in to change settings', '', '<button class="btn" data-auth="login">Sign in</button>');
       return;
     }
-    view.innerHTML = `<div class="page"><h1>Settings</h1><div class="form-col">
-      <div class="card"><h2>Profile</h2>
-        <form id="profForm"><label class="field"><span>Display name</span><input name="display_name" maxlength="40" required value="${esc(me.display_name)}"></label>
-        <label class="field"><span>Bio</span><textarea name="bio" rows="3" maxlength="160">${esc(me.bio)}</textarea></label>
-        <p class="err" id="profErr"></p><button class="btn">Save profile</button></form></div>
+    let p;
+    try { p = await api('/api/me/profile'); } catch (err) { fail(err); return; }
+    const req = p.request;
+    const verifyBox = p.verified
+      ? `<p class="vf-line">${check(p.verified)} Your channel has a <b>${p.verified === 'business' ? 'gold business' : 'blue personal'}</b> checkmark.</p>`
+      : req && req.status === 'open'
+        ? `<p class="vf-line">Your request for a <b>${req.kind === 'business' ? 'gold business' : 'blue personal'}</b> checkmark is waiting for review.</p><button class="btn ghost small" id="cancelVf">Cancel request</button>`
+        : '';
+    const canRequest = !(req && req.status === 'open');
+    view.innerHTML = `<div class="page"><h1>Settings</h1><div class="form-col wide">
+      <div class="card"><h2>Customize your channel</h2>
+        <div class="cust-banner acc-${esc(p.accent)}" id="custBanner">${p.banner ? `<img src="${esc(p.banner)}" alt="">` : ''}
+          <div class="cust-banner-btns"><button type="button" class="btn small ghost" data-pick="banner">${p.banner ? 'Change banner' : 'Add banner'}</button>${p.banner ? '<button type="button" class="btn small ghost" data-remove="banner">Remove</button>' : ''}</div></div>
+        <div class="cust-avatar"><span id="custAvatar">${avatar(p.display_name, 'xl', p.avatar)}</span>
+          <div><button type="button" class="btn small ghost" data-pick="avatar">${p.avatar ? 'Change photo' : 'Add photo'}</button>${p.avatar ? ' <button type="button" class="btn small ghost" data-remove="avatar">Remove</button>' : ''}
+          <p class="muted small">JPEG or PNG. You can crop it before it's saved. Location and camera details are removed.</p></div></div>
+        <input type="file" id="imgPick" accept="image/jpeg,image/png,image/webp,image/heic" hidden>
+        <form id="profForm">
+          <label class="field"><span>Display name</span><input name="display_name" maxlength="40" required value="${esc(p.display_name)}"></label>
+          <label class="field"><span>Bio</span><textarea name="bio" rows="3" maxlength="160" data-count="bioCount">${esc(p.bio)}</textarea><small id="bioCount">${p.bio.length} / 160</small></label>
+          <div class="two"><label class="field"><span>Website</span><input name="website" maxlength="120" placeholder="yoursite.com" value="${esc(p.website)}"></label>
+          <label class="field"><span>Location</span><input name="location" maxlength="40" placeholder="City, Country" value="${esc(p.location)}"></label></div>
+          <fieldset class="field swatches"><span>Channel colour</span><div>${ACCENTS.map(([k, n]) => `<label class="sw acc-${k}" title="${n}"><input type="radio" name="accent" value="${k}" ${p.accent === k ? 'checked' : ''}><span class="sr">${n}</span></label>`).join('')}</div>
+            <small>Used for your banner when you don't upload one.</small></fieldset>
+          <p class="err" id="profErr"></p><div class="chips"><button class="btn">Save changes</button><a class="btn ghost" href="#/@${esc(me.username)}">View channel</a></div></form></div>
+
+      <h2>Verification</h2>
+      <div class="card">
+        <div class="vf-legend"><span>${check('personal')} <b>Blue</b>: verified personal account</span><span>${check('business')} <b>Gold</b>: verified business account</span></div>
+        ${verifyBox}
+        ${canRequest ? `<form id="vfForm"><p class="muted">${p.verified ? 'Need the other kind? ' : ''}Ask the Axiom team to verify that this channel is really you or your business.</p>
+          <div class="vf-kinds">
+            <label class="vf-kind"><input type="radio" name="kind" value="personal" ${p.verified === 'personal' ? 'disabled' : 'checked'}><span>${check('personal')}<b>Personal</b><small>A real person: creator, artist, public figure.</small></span></label>
+            <label class="vf-kind"><input type="radio" name="kind" value="business" ${p.verified === 'personal' ? 'checked' : ''} ${p.verified === 'business' ? 'disabled' : ''}><span>${check('business')}<b>Business</b><small>A company, brand, shop or organization.</small></span></label>
+          </div>
+          <label class="field"><span>Who are you?</span><textarea name="note" rows="3" maxlength="500" placeholder="Your real name or business name, and where people can confirm it (website, other social accounts)."></textarea></label>
+          <p class="err" id="vfErr"></p><button class="btn">Request verification</button></form>` : ''}
+      </div>
+
       <h2>Password</h2>
       <div class="card"><form id="pwForm">
         ${pwField('current', 'Current password', 'current-password')}
@@ -789,11 +845,50 @@
     };
     $('#profForm').onsubmit = async (e) => {
       e.preventDefault();
+      $('#profErr').textContent = '';
       try {
-        await api('/api/me', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
+        const r = await api('/api/me', { method: 'PUT', body: Object.fromEntries(new FormData(e.target)) });
+        e.target.website.value = r.website;
         await loadMe();
-        toast('Profile saved');
+        toast('Channel saved');
       } catch (err) { $('#profErr').textContent = err.message; }
+    };
+    $$('.swatches input').forEach((r) => { r.onchange = () => { $('#custBanner').className = 'cust-banner acc-' + r.value; }; });
+    $('[data-count]').oninput = (e) => { $('#' + e.target.dataset.count).textContent = `${e.target.value.length} / 160`; };
+    let picking = 'avatar';
+    $$('[data-pick]').forEach((b) => { b.onclick = () => { picking = b.dataset.pick; $('#imgPick').value = ''; $('#imgPick').click(); }; });
+    $('#imgPick').onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const opts = picking === 'avatar' ? { aspect: 1, outW: 512, outH: 512, round: true, title: 'Crop your photo' } : { aspect: 3, outW: 1800, outH: 600, round: false, title: 'Crop your banner' };
+      const blob = await openCropper(f, opts);
+      if (!blob) return;
+      const fd = new FormData();
+      fd.append('file', blob, picking + '.jpg');
+      try {
+        const res = await fetch('/api/me/' + picking, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'X-CSRF-Token': csrf } });
+        const d = await res.json().catch(() => ({}));
+        if (!res.ok) throw new ApiError(d.error || 'Upload failed', res.status);
+        toast(picking === 'avatar' ? 'Photo updated' : 'Banner updated');
+        await loadMe();
+        viewSettings();
+      } catch (err) { fail(err); }
+    };
+    $$('[data-remove]').forEach((b) => {
+      b.onclick = async () => {
+        try { await api('/api/me/' + b.dataset.remove, { method: 'DELETE' }); await loadMe(); toast('Removed'); viewSettings(); } catch (err) { fail(err); }
+      };
+    });
+    if ($('#vfForm')) $('#vfForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/me/verification', { method: 'POST', body: Object.fromEntries(new FormData(e.target)) });
+        toast('Request sent. An admin will review it.');
+        viewSettings();
+      } catch (err) { $('#vfErr').textContent = err.message; }
+    };
+    if ($('#cancelVf')) $('#cancelVf').onclick = async () => {
+      try { await api('/api/me/verification', { method: 'DELETE' }); viewSettings(); } catch (err) { fail(err); }
     };
     $('#pwForm').onsubmit = async (e) => {
       e.preventDefault();
@@ -814,6 +909,52 @@
     };
   }
 
+  // Crop + resize in the browser. The canvas re-encode also drops any EXIF data before upload.
+  function openCropper(file, { aspect, outW, outH, round, title }) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (v) => { if (!done) { done = true; resolve(v); } };
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onerror = () => { URL.revokeObjectURL(url); toast('That image couldn\'t be opened. Try a JPEG or PNG.'); finish(null); };
+      img.onload = () => {
+        const W = aspect === 1 ? 360 : 600, H = Math.round(W / aspect);
+        openModal(`<h2>${esc(title)}</h2><p class="sub">Drag to move. Use the slider to zoom.</p>
+          <div class="crop ${round ? 'round' : ''}" id="cropBox"><canvas id="cropCv" width="${W}" height="${H}"></canvas></div>
+          <label class="field"><span>Zoom</span><input type="range" id="cropZoom" min="1" max="4" step="0.01" value="1"></label>
+          <div class="row-btns"><button class="btn ghost" data-close-modal>Cancel</button><button class="btn" id="cropOk">Save</button></div>`, () => { URL.revokeObjectURL(url); finish(null); });
+        $('#modalCard').classList.add('wide');
+        const cv = $('#cropCv'), ctx = cv.getContext('2d');
+        const base = Math.max(W / img.naturalWidth, H / img.naturalHeight);
+        let zoom = 1, x = 0, y = 0;
+        const clamp = () => {
+          const sw = img.naturalWidth * base * zoom, sh = img.naturalHeight * base * zoom;
+          x = Math.min(0, Math.max(W - sw, x)); y = Math.min(0, Math.max(H - sh, y));
+        };
+        const center = () => { x = (W - img.naturalWidth * base * zoom) / 2; y = (H - img.naturalHeight * base * zoom) / 2; };
+        const draw = (c, k) => { c.fillStyle = '#000'; c.fillRect(0, 0, W * k, H * k); c.drawImage(img, x * k, y * k, img.naturalWidth * base * zoom * k, img.naturalHeight * base * zoom * k); };
+        center(); draw(ctx, 1);
+        $('#cropZoom').oninput = (e) => {
+          const cx = W / 2, cy = H / 2, old = zoom;
+          zoom = +e.target.value;
+          x = cx - ((cx - x) * zoom) / old; y = cy - ((cy - y) * zoom) / old;
+          clamp(); draw(ctx, 1);
+        };
+        let drag = null;
+        cv.onpointerdown = (e) => { drag = { px: e.clientX, py: e.clientY, x, y }; cv.setPointerCapture(e.pointerId); };
+        cv.onpointermove = (e) => { if (!drag) return; x = drag.x + e.clientX - drag.px; y = drag.y + e.clientY - drag.py; clamp(); draw(ctx, 1); };
+        cv.onpointerup = () => { drag = null; };
+        $('#cropOk').onclick = () => {
+          const out = document.createElement('canvas');
+          out.width = outW; out.height = outH;
+          draw(out.getContext('2d'), outW / W);
+          out.toBlob((b) => { finish(b); closeModal(); }, 'image/jpeg', 0.9);
+        };
+      };
+      img.src = url;
+    });
+  }
+
   function describeUA(ua) {
     const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : '';
     const os = /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Linux/.test(ua) ? 'Linux' : '';
@@ -826,7 +967,7 @@
       view.innerHTML = emptyState(I.lock, 'Admins only', 'You need an admin account to open this page.', me ? '' : '<button class="btn" data-auth="login">Sign in</button>');
       return;
     }
-    const tabs = [['', 'Overview'], ['users', 'Users'], ['reports', 'Reports'], ['videos', 'Videos'], ['audit', 'Audit log']];
+    const tabs = [['', 'Overview'], ['users', 'Users'], ['verification', 'Verification'], ['reports', 'Reports'], ['videos', 'Videos'], ['audit', 'Audit log']];
     view.innerHTML = `<div class="page"><h1>Admin</h1>
       <div class="tabs admin-tabs">${tabs.map(([k, n]) => `<a href="#/admin${k ? '/' + k : ''}" class="${section === k ? 'on' : ''}">${n}</a>`).join('')}</div>
       <div id="adm"><p class="muted">Loading…</p></div></div>`;
@@ -835,6 +976,7 @@
       if (section === '') await adminOverview(box);
       else if (section === 'users') await adminUsers(box, '');
       else if (section === 'reports') await adminReports(box, 'open');
+      else if (section === 'verification') await adminVerifications(box, 'open');
       else if (section === 'videos') await adminVideos(box);
       else if (section === 'audit') await adminAudit(box);
     } catch (err) { box.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
@@ -848,27 +990,34 @@
       ${card(s.videos, 'Videos', s.new_videos_7d ? `+${s.new_videos_7d} this week` : '')}
       ${card(s.views, 'Views')}${card(s.likes, 'Likes')}${card(s.comments, 'Comments')}
       ${card(s.open_reports, 'Open reports', '', s.open_reports ? 'alert' : '')}
+      ${card(s.open_verifications, 'Verification requests', '', s.open_verifications ? 'alert' : '')}${card(s.verified, 'Verified channels')}
       ${card(s.banned, 'Suspended accounts')}${card(s.active_sessions, 'Active sessions')}</div>
-      ${s.open_reports ? '<p><a class="btn" href="#/admin/reports">Review open reports</a></p>' : ''}`;
+      <p class="chips">${s.open_reports ? '<a class="btn" href="#/admin/reports">Review open reports</a>' : ''}${s.open_verifications ? '<a class="btn" href="#/admin/verification">Review verification requests</a>' : ''}</p>`;
   }
 
   async function adminUsers(box, q) {
     const { users } = await api('/api/admin/users?q=' + encodeURIComponent(q));
     box.innerHTML = `<form class="toolbar" id="uSearch"><input class="input" name="q" placeholder="Search username or email" value="${esc(q)}"><button class="btn ghost">Search</button><span class="muted">${users.length} shown</span></form>
-      <div class="tbl-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Joined</th><th>Last sign-in</th><th class="num">Videos</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
+      <div class="tbl-wrap"><table><thead><tr><th>User</th><th>Email</th><th>Joined</th><th>Last sign-in</th><th class="num">Videos</th><th>Checkmark</th><th>Role</th><th>Status</th><th></th></tr></thead><tbody>
       ${users.map((u) => {
         const self = u.id === me.id;
         const locked = self || u.owner;
-        return `<tr><td><a class="person-cell" href="#/@${esc(u.username)}"><b>${esc(u.display_name)}</b><br><small class="muted">@${esc(u.username)}</small></a></td>
+        return `<tr><td><a class="person-cell" href="#/@${esc(u.username)}">${avatar(u.display_name, 'sm', u.avatar)}<span><b>${esc(u.display_name)}${check(u.verified)}</b><br><small class="muted">@${esc(u.username)}</small></span></a></td>
           <td>${esc(u.email)}</td><td class="nowrap">${date(u.created_at)}</td><td class="nowrap">${u.last_login ? ago(u.last_login) : '—'}</td><td class="num">${u.videos}</td>
+          <td><select data-verify="${u.id}" aria-label="Checkmark for @${esc(u.username)}"><option value="" ${!u.verified ? 'selected' : ''}>None</option><option value="personal" ${u.verified === 'personal' ? 'selected' : ''}>Blue · personal</option><option value="business" ${u.verified === 'business' ? 'selected' : ''}>Gold · business</option></select></td>
           <td><select data-role="${u.id}" ${locked ? `disabled title="${u.owner ? 'The site owner is always an admin' : 'You can\'t change your own role'}"` : ''} aria-label="Role for @${esc(u.username)}"><option value="user" ${u.role === 'user' ? 'selected' : ''}>User</option><option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option></select></td>
           <td>${u.owner ? '<span class="pill own">Owner</span>' : u.banned ? '<span class="pill bad">Suspended</span>' : '<span class="pill ok">Active</span>'}</td>
           <td><div class="btns">${self ? '<span class="muted">You</span>' : u.owner ? '<span class="muted">Protected</span>' : `<button class="btn small ${u.banned ? 'ghost' : 'danger'}" data-ban="${u.id}" data-to="${u.banned ? 0 : 1}" data-name="${esc(u.username)}">${u.banned ? 'Restore' : 'Suspend'}</button>`}</div></td></tr>`;
-      }).join('') || '<tr><td colspan="8" class="muted">No users match.</td></tr>'}</tbody></table></div>`;
+      }).join('') || '<tr><td colspan="9" class="muted">No users match.</td></tr>'}</tbody></table></div>`;
     $('#uSearch').onsubmit = (e) => { e.preventDefault(); adminUsers(box, new FormData(e.target).get('q')).catch(fail); };
     $$('[data-role]', box).forEach((sel) => {
       sel.onchange = async () => {
         try { await api(`/api/admin/users/${sel.dataset.role}/role`, { method: 'POST', body: { role: sel.value } }); toast('Role updated'); } catch (err) { fail(err); adminUsers(box, q); }
+      };
+    });
+    $$('[data-verify]', box).forEach((sel) => {
+      sel.onchange = async () => {
+        try { await api(`/api/admin/users/${sel.dataset.verify}/verified`, { method: 'POST', body: { verified: sel.value } }); toast(sel.value ? 'Checkmark given' : 'Checkmark removed'); adminUsers(box, q); } catch (err) { fail(err); adminUsers(box, q); }
       };
     });
     $$('[data-ban]', box).forEach((b) => {
@@ -905,6 +1054,25 @@
     });
   }
 
+  async function adminVerifications(box, status) {
+    const { requests } = await api('/api/admin/verifications?status=' + status);
+    box.innerHTML = `<div class="toolbar">${['open', 'approved', 'denied'].map((x) => `<button class="chip ${x === status ? 'on' : ''}" data-vs="${x}">${x[0].toUpperCase() + x.slice(1)}</button>`).join('')}
+      <span class="muted">Check who they are before approving. Blue = personal, gold = business.</span></div>
+      <div class="vf-list">${requests.map((r) => `<div class="card vf-req">
+        <div class="vf-req-head"><a class="person-cell" href="#/@${esc(r.user.username)}">${avatar(r.user.display_name, 'md', r.user.avatar)}<span><b>${esc(r.user.display_name)}${check(r.user.verified)}</b><br><small class="muted">@${esc(r.user.username)} · ${esc(r.user.email)}</small></span></a>
+          <span class="pill ${r.kind === 'business' ? 'gold' : 'adm'}">${check(r.kind)} ${r.kind === 'business' ? 'Business' : 'Personal'}</span></div>
+        <p class="vf-note">${esc(r.note)}</p>
+        <small class="muted">Joined ${date(r.user.joined)} · ${fmt(r.user.followers)} followers · ${r.user.videos} videos · asked ${ago(r.created_at)}</small>
+        ${status === 'open' ? `<div class="row-btns"><button class="btn ghost small" data-vdec="deny" data-rid="${r.id}">Deny</button><button class="btn small" data-vdec="approve" data-rid="${r.id}">Approve</button></div>` : ''}
+      </div>`).join('') || `<p class="muted">No ${status} requests.</p>`}</div>`;
+    $$('[data-vs]', box).forEach((b) => { b.onclick = () => adminVerifications(box, b.dataset.vs).catch(fail); });
+    $$('[data-vdec]', box).forEach((b) => {
+      b.onclick = async () => {
+        try { await api(`/api/admin/verifications/${b.dataset.rid}`, { method: 'POST', body: { decision: b.dataset.vdec } }); toast(b.dataset.vdec === 'approve' ? 'Checkmark approved' : 'Request denied'); adminVerifications(box, status); } catch (err) { fail(err); }
+      };
+    });
+  }
+
   async function adminVideos(box) {
     const { videos: list } = await api('/api/admin/videos');
     box.innerHTML = `<div class="tbl-wrap"><table><thead><tr><th>Video</th><th>Caption</th><th>Creator</th><th class="num">Views</th><th class="num">Likes</th><th class="num">Open reports</th><th>Posted</th><th></th></tr></thead><tbody>
@@ -923,7 +1091,7 @@
 
   async function adminAudit(box) {
     const { entries } = await api('/api/admin/audit');
-    const label = { suspend_user: 'Suspended', restore_user: 'Restored', set_role_admin: 'Made admin', set_role_user: 'Removed admin', delete_video: 'Deleted video', delete_comment: 'Deleted comment', report_dismissed: 'Dismissed', report_actioned: 'Actioned', report_open: 'Reopened' };
+    const label = { verify_personal: 'Gave blue checkmark', verify_business: 'Gave gold checkmark', unverify: 'Removed checkmark', deny_verification: 'Denied verification', suspend_user: 'Suspended', restore_user: 'Restored', set_role_admin: 'Made admin', set_role_user: 'Removed admin', delete_video: 'Deleted video', delete_comment: 'Deleted comment', report_dismissed: 'Dismissed', report_actioned: 'Actioned', report_open: 'Reopened' };
     box.innerHTML = `<p class="muted">Every admin action is recorded here and can't be edited from the site.</p>
       <div class="tbl-wrap"><table><thead><tr><th>When</th><th>Admin</th><th>Action</th><th>Target</th></tr></thead><tbody>
       ${entries.map((a) => `<tr><td class="nowrap">${new Date(a.created_at * 1000).toLocaleString()}</td><td>@${esc(a.admin)}</td><td>${esc(label[a.action] || a.action)}</td><td>${esc(a.target)}</td></tr>`).join('')

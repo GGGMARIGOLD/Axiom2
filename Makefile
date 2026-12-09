@@ -16,9 +16,9 @@ help: ## Show this list
 
 deps: ## Install the compiler and libraries (Ubuntu/Debian/Codespaces or macOS)
 	@if command -v apt-get >/dev/null; then \
-		sudo apt-get update && sudo apt-get install -y g++ cmake make libssl-dev libsqlite3-dev; \
+		sudo apt-get update && sudo apt-get install -y g++ cmake make libssl-dev libsqlite3-dev ffmpeg; \
 	elif command -v brew >/dev/null; then \
-		brew install cmake openssl sqlite; \
+		brew install cmake openssl sqlite ffmpeg; \
 	else \
 		echo "Install a C++17 compiler, CMake, OpenSSL and SQLite dev packages for your system."; exit 1; \
 	fi

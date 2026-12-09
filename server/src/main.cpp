@@ -12,6 +12,7 @@
 
 #include "app.hpp"
 #include "crypto.hpp"
+#include "media.hpp"
 #include "schema_sql.hpp"
 
 namespace fs = std::filesystem;
@@ -33,6 +34,24 @@ std::string env(const char* name, const std::string& fallback) {
 bool env_flag(const char* name) {
   auto v = env(name, "");
   return v == "1" || v == "true" || v == "yes";
+}
+
+// Adds columns that newer versions introduced, so existing databases keep working.
+void ensure_column(Db& db, const char* table, const char* column, const char* decl) {
+  Stmt q(db, (std::string("SELECT 1 FROM pragma_table_info('") + table + "') WHERE name = ?1").c_str());
+  q.bt(1, column);
+  if (!q.step()) db.exec(std::string("ALTER TABLE ") + table + " ADD COLUMN " + column + " " + decl);
+}
+
+void migrate(Db& db) {
+  ensure_column(db, "users", "avatar", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "users", "banner", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "users", "website", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "users", "location", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "users", "accent", "TEXT NOT NULL DEFAULT 'blue'");
+  ensure_column(db, "users", "verified",
+                "TEXT NOT NULL DEFAULT '' CHECK (verified IN ('', 'personal', 'business'))");
+  ensure_column(db, "videos", "poster", "TEXT NOT NULL DEFAULT ''");
 }
 
 void usage() {
@@ -75,8 +94,10 @@ int main(int argc, char** argv) {
   }
 
   fs::create_directories(cfg.media_dir());
+  fs::create_directories(cfg.tmp_dir());
   App app(cfg, cfg.data_dir + "/axiom.db");
   app.db.exec(kSchemaSql);
+  migrate(app.db);
 
   if (!make_admin.empty()) {
     Lock lk(app.db.mu);
@@ -112,6 +133,12 @@ int main(int argc, char** argv) {
     }
   }
 
+  app.has_ffmpeg = media::ffmpeg_available();
+  std::cout << (app.has_ffmpeg ? "ffmpeg found: uploads are converted to web-friendly MP4 and cleaned of metadata."
+                               : "ffmpeg not found: only MP4/MOV and WebM uploads are accepted, stored as-is. "
+                                 "Install ffmpeg (make deps) for best results.")
+            << std::endl;
+
   if (!fs::exists(fs::path(cfg.web_dir) / "index.html")) {
     std::cerr << "Can't find " << cfg.web_dir << "/index.html. Run from the repo root or pass --web.\n";
     return 1;
@@ -143,6 +170,8 @@ int main(int argc, char** argv) {
   svr.set_file_extension_and_mimetype_mapping("mp4", "video/mp4");
   svr.set_file_extension_and_mimetype_mapping("webm", "video/webm");
   svr.set_file_extension_and_mimetype_mapping("svg", "image/svg+xml");
+  svr.set_file_extension_and_mimetype_mapping("jpg", "image/jpeg");
+  svr.set_file_extension_and_mimetype_mapping("png", "image/png");
   // Uploaded files have random, never-reused names, so they can be cached for a long time.
   svr.set_mount_point("/media", cfg.media_dir(),
                       {{"Cache-Control", "public, max-age=31536000, immutable"}});
@@ -166,7 +195,8 @@ int main(int argc, char** argv) {
 
   svr.set_error_handler([](const Request& req, Response& res) {
     if (!res.body.empty()) return httplib::Server::HandlerResponse::Unhandled;
-    if (req.path.rfind("/api/", 0) == 0) send_error(res, res.status, res.status == 404 ? "Not found" : "Request failed");
+    if (res.status == 413) send_error(res, 413, "That file is too large");
+    else if (req.path.rfind("/api/", 0) == 0) send_error(res, res.status, res.status == 404 ? "Not found" : "Request failed");
     else res.set_content("Not found", "text/plain");
     return httplib::Server::HandlerResponse::Handled;
   });
