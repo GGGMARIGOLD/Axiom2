@@ -18,6 +18,10 @@
 | Owner account | `@marigold` (configurable) is always an admin and can't be demoted, suspended or deleted. The name can only be registered with a random one-time setup code printed in the server terminal, so nobody can claim it first on a public site. |
 | Devices | You can see every signed-in device and sign any of them out. Changing your password signs out every other device. Only a fragment of each session's *hash* is shown, never the token. |
 | Account deletion | Needs your password; deletes your videos' files and everything else you own. |
+| Two-factor sign-in | Standard authenticator-app codes (RFC 6238 TOTP). Each code works only once, sign-in tickets expire after 5 minutes and allow 5 tries, and 8 single-use recovery codes are stored hashed. Turning it off needs your password and a code. |
+| Password reset | Reset and confirmation links carry a random token; only its hash is stored. Reset links expire after 1 hour and work once, and using one signs out every device. "Forgot password" gives the same answer whether or not an account exists. |
+| Privacy | Private accounts, blocks, mutes and drafts are enforced in the database queries themselves, so hidden videos never leave the server — including in link previews, playlists, sounds, duets and search. |
+| Messages | Blocked people can't message you. Strangers' messages wait as requests (max 3) until you accept. |
 | Admin | Roles are checked on the server for every admin route. Admins can't demote or suspend themselves. Every admin action is written to an audit log. Suspending a user signs them out everywhere. |
 | Headers | CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, COOP/CORP, and HSTS in production. |
 | Errors | Internal errors are logged on the server; users only see a generic message. |
@@ -31,7 +35,7 @@ These are not done for you yet and matter for a public site:
 
 - **Always run behind HTTPS** (the included Caddy setup does this) with `AXIOM_SECURE_COOKIES=1`.
 - **Back up `/data`** (database and videos) regularly.
-- **Email verification and password reset by email** are not built in yet; there's no mail sending.
+- **Set up an email service** (see [docs/GOING-LIVE.md](docs/GOING-LIVE.md)) so password-reset and confirmation emails are delivered instead of printed in the server log.
 - **Content moderation** relies on reports and admins. There's no automatic nudity / violence / copyright scanning.
 - **Rate limits live in memory**, so they reset when the server restarts and aren't shared across several servers.
 - **Keep ffmpeg installed on the server** (`make deps` and the Docker image both include it). Without it, MP4/WebM uploads are stored as-is, with their metadata.

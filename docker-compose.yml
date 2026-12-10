@@ -1,7 +1,8 @@
 # Production setup: Caddy terminates HTTPS (free automatic certificates) and forwards to Axiom.
-#   1. Point your domain's DNS at this machine.
-#   2. AXIOM_DOMAIN=axiom.example.com docker compose up -d --build
-#   3. Sign up on the site, then: docker compose exec axiom axiom-server --make-admin YOUR_USERNAME
+# Step-by-step guide: docs/GOING-LIVE.md
+#   1. Point your domain's DNS at this machine and put AXIOM_DOMAIN=... in a .env file here.
+#   2. docker compose up -d --build
+#   3. docker compose logs axiom  -> the owner setup code for @marigold
 services:
   axiom:
     build: .
@@ -10,6 +11,12 @@ services:
       AXIOM_SECURE_COOKIES: "1"   # cookies only over HTTPS, plus HSTS
       AXIOM_TRUST_PROXY: "1"      # read the real client IP from Caddy
       AXIOM_MAX_UPLOAD_MB: "100"
+      AXIOM_PUBLIC_URL: https://${AXIOM_DOMAIN}
+      # Email (optional; see docs/GOING-LIVE.md). Values come from the .env file next to this one.
+      AXIOM_SMTP_URL: ${AXIOM_SMTP_URL:-}
+      AXIOM_SMTP_USER: ${AXIOM_SMTP_USER:-}
+      AXIOM_SMTP_PASS: ${AXIOM_SMTP_PASS:-}
+      AXIOM_MAIL_FROM: ${AXIOM_MAIL_FROM:-}
     volumes:
       - axiom-data:/data
     # No ports published: only Caddy can reach the app.

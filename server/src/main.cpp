@@ -4,6 +4,8 @@
 //   axiom-server --owner USERNAME          (the permanent admin; default "marigold")
 // Every option can also come from the environment: AXIOM_PORT, AXIOM_HOST, AXIOM_DATA_DIR,
 // AXIOM_WEB_DIR, AXIOM_SECURE_COOKIES=1, AXIOM_TRUST_PROXY=1, AXIOM_MAX_UPLOAD_MB, AXIOM_OWNER.
+#include <curl/curl.h>
+
 #include <algorithm>
 #include <csignal>
 #include <cstdlib>
@@ -52,6 +54,47 @@ void migrate(Db& db) {
   ensure_column(db, "users", "verified",
                 "TEXT NOT NULL DEFAULT '' CHECK (verified IN ('', 'personal', 'business'))");
   ensure_column(db, "videos", "poster", "TEXT NOT NULL DEFAULT ''");
+  // v2: privacy, safety, creator tools
+  ensure_column(db, "users", "private", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "users", "filter_words", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "users", "email_verified", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "users", "totp_secret", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "users", "totp_enabled", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "users", "totp_last", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "follows", "status", "TEXT NOT NULL DEFAULT 'accepted' CHECK (status IN ('pending', 'accepted'))");
+  ensure_column(db, "comments", "parent_id", "INTEGER REFERENCES comments(id) ON DELETE CASCADE");
+  ensure_column(db, "videos", "status",
+                "TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('draft', 'scheduled', 'published'))");
+  ensure_column(db, "videos", "publish_at", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "videos", "comments_mode",
+                "TEXT NOT NULL DEFAULT 'everyone' CHECK (comments_mode IN ('everyone', 'followers', 'off'))");
+  ensure_column(db, "videos", "pinned", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "videos", "overlays", "TEXT NOT NULL DEFAULT '[]'");
+  ensure_column(db, "videos", "sound_id", "INTEGER");
+  ensure_column(db, "videos", "sound_name", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "videos", "duet_of", "INTEGER");
+  ensure_column(db, "videos", "duration", "REAL NOT NULL DEFAULT 0");
+  ensure_column(db, "videos", "watch_seconds", "REAL NOT NULL DEFAULT 0");
+  ensure_column(db, "videos", "completions", "INTEGER NOT NULL DEFAULT 0");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id)");
+
+  // Older databases limited notification types with a CHECK; rebuild the table without it.
+  std::string notif_sql;
+  {
+    Stmt n(db, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifications'");
+    if (n.step()) notif_sql = n.t(0);
+  }  // statement closed before the table is rebuilt
+  if (notif_sql.find("CHECK (type IN") != std::string::npos) {
+    db.exec(
+        "BEGIN; ALTER TABLE notifications RENAME TO notifications_old;"
+        "CREATE TABLE notifications (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE "
+        "CASCADE, actor_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, type TEXT NOT NULL, video_id "
+        "INTEGER REFERENCES videos(id) ON DELETE CASCADE, text TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL "
+        "DEFAULT 0, created_at INTEGER NOT NULL);"
+        "INSERT INTO notifications SELECT id, user_id, actor_id, type, video_id, text, seen, created_at FROM "
+        "notifications_old; DROP TABLE notifications_old;"
+        "CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, id); COMMIT;");
+  }
 }
 
 void usage() {
@@ -72,6 +115,12 @@ int main(int argc, char** argv) {
   cfg.trust_proxy = env_flag("AXIOM_TRUST_PROXY");
   cfg.max_upload_mb = std::stoul(env("AXIOM_MAX_UPLOAD_MB", std::to_string(cfg.max_upload_mb)));
   cfg.owner = env("AXIOM_OWNER", cfg.owner);
+  cfg.public_url = env("AXIOM_PUBLIC_URL", "");
+  cfg.smtp_url = env("AXIOM_SMTP_URL", "");
+  cfg.smtp_user = env("AXIOM_SMTP_USER", "");
+  cfg.smtp_pass = env("AXIOM_SMTP_PASS", "");
+  cfg.mail_from = env("AXIOM_MAIL_FROM", "");
+  while (!cfg.public_url.empty() && cfg.public_url.back() == '/') cfg.public_url.pop_back();
   std::string make_admin;
 
   for (int i = 1; i < argc; i++) {
@@ -93,6 +142,7 @@ int main(int argc, char** argv) {
     else { std::cerr << "Unknown option: " << a << "\n"; usage(); return 2; }
   }
 
+  curl_global_init(CURL_GLOBAL_DEFAULT);
   fs::create_directories(cfg.media_dir());
   fs::create_directories(cfg.tmp_dir());
   App app(cfg, cfg.data_dir + "/axiom.db");
@@ -133,6 +183,9 @@ int main(int argc, char** argv) {
     }
   }
 
+  std::cout << (cfg.smtp_url.empty() ? "Email: no SMTP server set, so emails are printed here in the terminal."
+                                     : "Email: sending through your SMTP server.")
+            << std::endl;
   app.has_ffmpeg = media::ffmpeg_available();
   std::cout << (app.has_ffmpeg ? "ffmpeg found: uploads are converted to web-friendly MP4 and cleaned of metadata."
                                : "ffmpeg not found: only MP4/MOV and WebM uploads are accepted, stored as-is. "
@@ -181,6 +234,11 @@ int main(int argc, char** argv) {
   register_api_routes(svr, app);
   register_admin_routes(svr, app);
   register_account_routes(svr, app);
+  register_social_routes(svr, app);
+  register_create_routes(svr, app);
+  register_message_routes(svr, app);
+  register_security_routes(svr, app);
+  register_insight_routes(svr, app);
 
   svr.set_exception_handler([](const Request& req, Response& res, std::exception_ptr ep) {
     try {

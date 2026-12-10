@@ -1,7 +1,7 @@
 # ---- build stage ----
 FROM ubuntu:24.04 AS build
 RUN apt-get update \
- && apt-get install -y --no-install-recommends g++ cmake make libssl-dev libsqlite3-dev \
+ && apt-get install -y --no-install-recommends g++ cmake make libssl-dev libsqlite3-dev libcurl4-openssl-dev \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY CMakeLists.txt ./
@@ -12,7 +12,7 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j"$(n
 # ---- runtime stage: small image, no compiler, non-root user ----
 FROM ubuntu:24.04
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libssl3t64 libsqlite3-0 ffmpeg \
+ && apt-get install -y --no-install-recommends libssl3t64 libsqlite3-0 libcurl4t64 ca-certificates ffmpeg \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --no-create-home --shell /usr/sbin/nologin axiom \
  && mkdir -p /data && chown axiom:axiom /data

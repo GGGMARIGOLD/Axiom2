@@ -134,6 +134,19 @@ bool origin_ok(const App& app, const Request& req) {
   return !fwd.empty() && origin_host == fwd;
 }
 
+std::string public_base(const App& app, const Request& req) {
+  if (!app.cfg.public_url.empty()) return app.cfg.public_url;
+  std::string host = req.get_header_value("X-Forwarded-Host");
+  if (host.empty()) host = req.get_header_value("Host");
+  auto comma = host.find(',');
+  if (comma != std::string::npos) host = host.substr(0, comma);
+  for (char c : host)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == ':')) return "";
+  std::string proto = req.get_header_value("X-Forwarded-Proto");
+  if (proto != "https" && proto != "http") proto = app.cfg.secure_cookies ? "https" : "http";
+  return proto + "://" + host;
+}
+
 // ---------------- text ----------------
 
 // Keeps valid UTF-8 only, strips control characters, trims and caps length.
@@ -293,16 +306,19 @@ void clear_session_cookie(App& app, Response& res) {
 static json me_json(App& app, int64_t user_id) {
   Lock lk(app.db.mu);
   Stmt q(app.db,
-         "SELECT u.id, u.username, u.display_name, u.bio, u.role, u.avatar, u.verified FROM users u WHERE u.id = ?1");
+         "SELECT u.id, u.username, u.display_name, u.bio, u.role, u.avatar, u.verified, u.email_verified, u.private "
+         "FROM users u WHERE u.id = ?1");
   q.bi(1, user_id);
   if (!q.step()) return json{{"user", nullptr}};
   json j{{"user", {{"id", q.i(0)}, {"username", q.t(1)}, {"display_name", q.t(2)},
                    {"bio", q.t(3)}, {"role", q.t(4)}, {"owner", q.t(1) == app.cfg.owner},
-                   {"avatar", media_url(q.t(5))}, {"verified", q.t(6)}}}};
+                   {"avatar", media_url(q.t(5))}, {"verified", q.t(6)}, {"email_verified", q.i(7) != 0},
+                   {"private", q.i(8) != 0}}}};
   Stmt n(app.db, "SELECT COUNT(*) FROM notifications WHERE user_id = ?1 AND seen = 0");
   n.bi(1, user_id);
   n.step();
   j["unread"] = n.i(0);
+  j["messages"] = unread_messages(app, user_id);
   return j;
 }
 
@@ -372,6 +388,7 @@ void register_auth_routes(httplib::Server& svr, App& app) {
       id = app.db.last_id();
     }
     create_session(app, req, res, id);
+    send_verification_email(app, req, id);
     send_json(res, json{{"ok", true}}, 201);
   });
 
@@ -390,16 +407,17 @@ void register_auth_routes(httplib::Server& svr, App& app) {
       return send_error(res, 429, "Too many failed attempts. Wait 15 minutes and try again.");
 
     int64_t id = 0;
-    bool banned = false;
+    bool banned = false, two_factor = false;
     std::string stored = dummy_hash();
     {
       Lock lk(app.db.mu);
-      Stmt q(app.db, "SELECT id, pass_hash, banned FROM users WHERE username = ?1 OR email = ?1");
+      Stmt q(app.db, "SELECT id, pass_hash, banned, totp_enabled FROM users WHERE username = ?1 OR email = ?1");
       q.bt(1, login);
       if (q.step()) {
         id = q.i(0);
         stored = q.t(1);
         banned = q.i(2) != 0;
+        two_factor = q.i(3) != 0;
       }
     }
     // Always run scrypt so response time doesn't reveal whether the account exists.
@@ -411,6 +429,14 @@ void register_auth_routes(httplib::Server& svr, App& app) {
     }
     if (banned) return send_error(res, 403, "This account has been suspended");
     app.limiter.reset(acct_key);
+    if (two_factor) {  // password was right; now ask for the code
+      auto ticket = crypto::random_token(24);
+      std::lock_guard<std::mutex> lk(app.ticket_mu);
+      for (auto it = app.tickets.begin(); it != app.tickets.end();)
+        it = it->second.expires < now_s() ? app.tickets.erase(it) : std::next(it);
+      app.tickets[ticket] = App::Ticket{id, now_s() + 300, 0};
+      return send_json(res, json{{"need_2fa", true}, {"ticket", ticket}});
+    }
     create_session(app, req, res, id);
     send_json(res, json{{"ok", true}});
   });

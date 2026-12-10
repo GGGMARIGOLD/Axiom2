@@ -1,5 +1,6 @@
 // Cryptographic helpers: secure randomness, hashing, password storage.
 #pragma once
+#include <cstdint>
 #include <string>
 
 namespace axiom::crypto {
@@ -24,5 +25,12 @@ bool ct_equal(const std::string& a, const std::string& b);
 //   scrypt$<log2 N>$<r>$<p>$<salt b64url>$<hash b64url>
 std::string hash_password(const std::string& password);
 bool verify_password(const std::string& password, const std::string& stored);
+
+// Base32 (RFC 4648, no padding), as used by authenticator apps.
+std::string base32(const std::string& raw);
+bool base32_decode(const std::string& in, std::string& out);
+
+// Time-based one-time password (RFC 6238: HMAC-SHA1, 30 s steps, 6 digits) for a given step.
+std::string totp(const std::string& secret_raw, int64_t step);
 
 }  // namespace axiom::crypto

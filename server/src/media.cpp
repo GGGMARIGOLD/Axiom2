@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <thread>
 #include <vector>
@@ -127,7 +128,7 @@ static bool run(std::vector<std::string> args, int timeout_s) {
 
 bool ffmpeg_available() { return run({"ffmpeg", "-version"}, 10); }
 
-bool transcode(const std::string& in, const std::string& out_mp4, const std::string& out_poster) {
+bool transcode(const std::string& in, const std::string& out_mp4, const std::string& out_poster, double poster_at) {
   namespace fs = std::filesystem;
   bool ok = run({"ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", in,
                  "-map", "0:v:0", "-map", "0:a:0?", "-t", "600", "-threads", "2",
@@ -142,14 +143,100 @@ bool transcode(const std::string& in, const std::string& out_mp4, const std::str
     fs::remove(out_mp4, ec);
     return false;
   }
-  for (const char* at : {"0.5", "0"}) {
-    if (run({"ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-ss", at, "-i", out_mp4,
-             "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", "-map_metadata", "-1", out_poster},
-            60) &&
-        fs::exists(out_poster, ec))
-      break;
-  }
+  if (!poster_frame(out_mp4, poster_at, out_poster)) poster_frame(out_mp4, 0, out_poster);
   return true;
+}
+
+bool poster_frame(const std::string& video, double at, const std::string& out_jpg) {
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  fs::remove(out_jpg, ec);
+  char t[32];
+  std::snprintf(t, sizeof t, "%.2f", at < 0 ? 0 : at);
+  return run({"ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-ss", t, "-i", video,
+              "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", "-map_metadata", "-1", out_jpg},
+             60) &&
+         fs::exists(out_jpg, ec) && fs::file_size(out_jpg, ec) > 0;
+}
+
+// Runs a program and captures its standard output (small outputs only).
+static bool run_capture(std::vector<std::string> args, std::string& out, int timeout_s) {
+  int fds[2];
+  if (pipe(fds) != 0) return false;
+  std::vector<char*> argv;
+  for (auto& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_adddup2(&fa, fds[1], 1);
+  posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addclose(&fa, fds[0]);
+  pid_t pid;
+  int rc = posix_spawnp(&pid, argv[0], &fa, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&fa);
+  close(fds[1]);
+  if (rc != 0) { close(fds[0]); return false; }
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
+  char buf[512];
+  fcntl(fds[0], F_SETFL, O_NONBLOCK);
+  int status = 0;
+  for (;;) {
+    ssize_t n;
+    while ((n = read(fds[0], buf, sizeof buf)) > 0 && out.size() < 4096) out.append(buf, n);
+    pid_t r = waitpid(pid, &status, WNOHANG);
+    if (r == pid) {
+      while ((n = read(fds[0], buf, sizeof buf)) > 0 && out.size() < 4096) out.append(buf, n);
+      break;
+    }
+    if (r < 0 || std::chrono::steady_clock::now() > deadline) {
+      kill(pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      close(fds[0]);
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  close(fds[0]);
+  return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+double duration(const std::string& video) {
+  std::string out;
+  if (!run_capture({"ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video}, out, 30))
+    return 0;
+  try {
+    return std::stod(out);
+  } catch (...) {
+    return 0;
+  }
+}
+
+static const std::vector<std::string> kEncode = {"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+                                                 "-pix_fmt", "yuv420p", "-map_metadata", "-1", "-movflags", "+faststart"};
+
+bool duet(const std::string& original, const std::string& reply, const std::string& out_mp4) {
+  std::vector<std::string> a = {"ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", original,
+                                "-i", reply, "-t", "600", "-threads", "2", "-filter_complex",
+                                "[0:v]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,setsar=1[a];"
+                                "[1:v]scale=540:960:force_original_aspect_ratio=increase,crop=540:960,setsar=1[b];"
+                                "[a][b]hstack=inputs=2:shortest=1,pad=1080:1920:0:480:black[v]",
+                                "-map", "[v]", "-map", "1:a?", "-c:a", "aac", "-b:a", "128k", "-shortest"};
+  a.insert(a.end(), kEncode.begin(), kEncode.end());
+  a.push_back(out_mp4);
+  return run(a, 600);
+}
+
+bool replace_audio(const std::string& video, const std::string& sound_source, const std::string& out_mp4) {
+  std::string out;
+  run_capture({"ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0",
+               sound_source},
+              out, 30);
+  if (out.empty()) return false;
+  return run({"ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", video, "-stream_loop", "-1",
+              "-i", sound_source, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "128k",
+              "-shortest", "-map_metadata", "-1", "-movflags", "+faststart", out_mp4},
+             300);
 }
 
 }  // namespace axiom::media

@@ -1,30 +1,30 @@
-// Public API: feed, videos, uploads, likes, comments, follows, profiles, search.
+// Public API: feed, videos, likes, saves, comments, follows, profiles, search.
+// Privacy rules (private accounts, blocks, mutes, drafts) are enforced in SQL here, so a video
+// someone may not see never leaves the server.
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <regex>
+#include <set>
 #include <vector>
 
 #include "app.hpp"
 #include "crypto.hpp"
 #include "media.hpp"
+#include "video_sql.hpp"
 
 namespace axiom {
 namespace fs = std::filesystem;
 
-namespace {
-
-constexpr const char* kVideoSelect =
-    "SELECT v.id, v.file, v.caption, v.created_at, v.views, u.username, u.display_name, "
-    "(SELECT COUNT(*) FROM likes l WHERE l.video_id = v.id), "
-    "(SELECT COUNT(*) FROM comments c WHERE c.video_id = v.id), "
-    "EXISTS(SELECT 1 FROM likes l WHERE l.video_id = v.id AND l.user_id = ?1), "
-    "EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = ?1 AND f.followee_id = u.id), "
-    "u.id, v.poster, u.avatar, u.verified "
-    "FROM videos v JOIN users u ON u.id = v.user_id WHERE u.banned = 0 ";
-
 json video_json(const Stmt& q, int64_t me) {
+  json overlays = json::parse(q.t(20), nullptr, false);
+  if (!overlays.is_array()) overlays = json::array();
+  int64_t sound_id = q.is_null(21) ? q.i(0) : q.i(21);
+  std::string sound_name = q.t(22);
+  if (sound_name.empty()) sound_name = "Original sound · @" + q.t(5);
   return json{{"id", q.i(0)},
               {"url", "/media/" + q.t(1)},
               {"caption", q.t(2)},
@@ -32,12 +32,22 @@ json video_json(const Stmt& q, int64_t me) {
               {"views", q.i(4)},
               {"poster", media_url(q.t(12))},
               {"author", {{"username", q.t(5)}, {"display_name", q.t(6)}, {"avatar", media_url(q.t(13))},
-                          {"verified", q.t(14)}}},
+                          {"verified", q.t(14)}, {"private", q.i(28) != 0}}},
               {"likes", q.i(7)},
               {"comments", q.i(8)},
               {"liked", q.i(9) != 0},
               {"following", q.i(10) != 0},
-              {"mine", q.i(11) == me}};
+              {"requested", q.i(26) != 0},
+              {"mine", q.i(11) == me},
+              {"saved", q.i(15) != 0},
+              {"pinned", q.i(16) != 0},
+              {"comments_mode", q.t(17)},
+              {"status", q.t(18)},
+              {"publish_at", q.i(19)},
+              {"overlays", overlays},
+              {"sound", {{"id", sound_id}, {"name", sound_name}}},
+              {"duet_of", q.is_null(23) ? json(nullptr) : json(q.i(23))},
+              {"duration", q.t(27).empty() ? 0.0 : std::stod(q.t(27))}};
 }
 
 json video_list(Stmt& q, int64_t me) {
@@ -59,7 +69,6 @@ int64_t me_id(App& app, const Request& req) {
   return u ? u->id : 0;
 }
 
-// Escape % and _ so user text is matched literally inside LIKE.
 std::string like_pattern(const std::string& s) {
   std::string out = "%";
   for (char c : s) {
@@ -69,14 +78,62 @@ std::string like_pattern(const std::string& s) {
   return out + "%";
 }
 
-bool video_exists(App& app, int64_t id) {
+// Returns the owner's id if `me` may see this published video (or it's theirs), else 0.
+int64_t visible_video_owner(App& app, int64_t me, int64_t video_id) {
+  std::string sql = std::string("SELECT u.id FROM videos v JOIN users u ON u.id = v.user_id WHERE u.banned = 0 AND ") +
+                    kCanSeeAuthor + "AND (" + kPublished + " OR v.user_id = ?1) AND v.id = ?2";
   Lock lk(app.db.mu);
-  Stmt q(app.db, "SELECT 1 FROM videos WHERE id = ?1");
-  q.bi(1, id);
+  Stmt q(app.db, sql.c_str());
+  q.bi(1, me).bi(2, video_id);
+  return q.step() ? q.i(0) : 0;
+}
+
+bool blocked_between(App& app, int64_t a, int64_t b) {
+  Lock lk(app.db.mu);
+  Stmt q(app.db,
+         "SELECT 1 FROM blocks WHERE (blocker_id = ?1 AND blocked_id = ?2) OR (blocker_id = ?2 AND blocked_id = ?1)");
+  q.bi(1, a).bi(2, b);
   return q.step();
 }
 
-}  // namespace
+void notify_mentions(App& app, int64_t actor, const std::string& text, int64_t video_id,
+                     const std::vector<int64_t>& skip) {
+  static const std::regex re(R"((^|[^A-Za-z0-9_.])@([a-z0-9_.]{3,24}))");
+  std::set<std::string> names;
+  for (std::sregex_iterator it(text.begin(), text.end(), re), end; it != end && names.size() < 5; ++it)
+    names.insert((*it)[2]);
+  for (auto& n : names) {
+    int64_t uid = 0;
+    {
+      Lock lk(app.db.mu);
+      Stmt q(app.db, "SELECT id FROM users WHERE username = ?1 AND banned = 0");
+      q.bt(1, n);
+      if (q.step()) uid = q.i(0);
+    }
+    if (uid && uid != actor && std::find(skip.begin(), skip.end(), uid) == skip.end() && !blocked_between(app, uid, actor))
+      notify(app, uid, actor, "mention", video_id, text);
+  }
+}
+
+std::vector<std::string> split_words(const std::string& s) {
+  std::vector<std::string> out;
+  std::string cur;
+  for (char c : s) {
+    if (c == '\n') {
+      if (!cur.empty()) out.push_back(cur);
+      cur.clear();
+    } else {
+      cur += c;
+    }
+  }
+  if (!cur.empty()) out.push_back(cur);
+  return out;
+}
+
+std::string lower(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  return s;
+}
 
 void remove_media(App& app, const std::string& file) {
   if (file.empty() || file.find('/') != std::string::npos || file.find("..") != std::string::npos) return;
@@ -90,29 +147,72 @@ void audit(App& app, int64_t admin_id, const std::string& action, const std::str
       .bi(1, admin_id).bt(2, action).bt(3, target).bi(4, now_s()).run();
 }
 
+namespace {
+
+// Ranks recent videos by engagement, freshness and who you follow.
+double rank_score(const json& v, double watch_seconds, int64_t completions, int64_t me, int64_t now) {
+  double age_h = std::max(0.0, double(now - v["created_at"].get<int64_t>()) / 3600.0);
+  double views = v["views"].get<int64_t>();
+  double avg_watch = views > 0 ? watch_seconds / views : 0;
+  double eng = v["likes"].get<int64_t>() * 3.0 + v["comments"].get<int64_t>() * 4.0 + views * 0.25 +
+               completions * 2.0 + std::min(avg_watch, 60.0) * 0.3;
+  double score = (eng + 2.0) / std::pow(age_h + 2.0, 1.25);
+  if (v["following"].get<bool>()) score *= 1.6;
+  if (v["mine"].get<bool>()) score *= 0.4;
+  // A little per-person, per-day variety so everyone's feed isn't identical.
+  uint64_t h = uint64_t(v["id"].get<int64_t>()) * 2654435761ull ^ uint64_t(me) * 40503ull ^ uint64_t(now / 86400);
+  h ^= h >> 13;
+  score *= 0.85 + double(h % 1000) / 1000.0 * 0.3;
+  return score;
+}
+
+}  // namespace
+
 void register_api_routes(httplib::Server& svr, App& app) {
   // ---------- feed ----------
   svr.Get("/api/feed", [&](const Request& req, Response& res) {
     auto me = me_id(app, req);
     bool following = req.get_param_value("mode") == "following";
     if (following && !me) return send_error(res, 401, "Sign in to see who you follow");
-    int64_t before = to_id(req.get_param_value("before"));
-    std::string sql = kVideoSelect;
-    sql += "AND (?2 = 0 OR v.id < ?2) ";
-    if (following) sql += "AND v.user_id IN (SELECT followee_id FROM follows WHERE follower_id = ?1) ";
-    sql += "ORDER BY v.id DESC LIMIT 8";
-    Lock lk(app.db.mu);
-    Stmt q(app.db, sql.c_str());
-    q.bi(1, me).bi(2, before);
-    auto vids = video_list(q, me);
+    int64_t cursor = to_id(req.get_param_value("cursor"));
+    if (!cursor) cursor = to_id(req.get_param_value("before"));
+    std::string sql = std::string(kVideoSelect) + "AND " + kPublished + " AND " + kNotMuted;
+    if (following) {
+      sql += "AND v.user_id IN (SELECT followee_id FROM follows WHERE follower_id = ?1 AND status = 'accepted') "
+             "AND (?2 = 0 OR v.id < ?2) ORDER BY v.id DESC LIMIT 8";
+      Lock lk(app.db.mu);
+      Stmt q(app.db, sql.c_str());
+      q.bi(1, me).bi(2, cursor);
+      auto vids = video_list(q, me);
+      json out{{"videos", vids}, {"next", nullptr}};
+      if (vids.size() == 8) out["next"] = vids.back()["id"];
+      return send_json(res, out);
+    }
+    // For You: score the newest 600 videos, then page through the ranking.
+    sql += "ORDER BY v.id DESC LIMIT 600";
+    std::vector<std::pair<double, json>> ranked;
+    {
+      Lock lk(app.db.mu);
+      Stmt q(app.db, sql.c_str());
+      q.bi(1, me);
+      int64_t now = now_s();
+      while (q.step()) {
+        auto v = video_json(q, me);
+        ranked.push_back({rank_score(v, std::stod(q.t(24).empty() ? "0" : q.t(24)), q.i(25), me, now), v});
+      }
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    json vids = json::array();
+    std::size_t start = static_cast<std::size_t>(std::max<int64_t>(0, cursor));
+    for (std::size_t i = start; i < ranked.size() && i < start + 8; i++) vids.push_back(ranked[i].second);
     json out{{"videos", vids}, {"next", nullptr}};
-    if (vids.size() == 8) out["next"] = vids.back()["id"];
+    if (start + 8 < ranked.size()) out["next"] = start + 8;
     send_json(res, out);
   });
 
   svr.Get(R"(/api/videos/(\d+))", [&](const Request& req, Response& res) {
     auto me = me_id(app, req);
-    std::string sql = std::string(kVideoSelect) + "AND v.id = ?2";
+    std::string sql = std::string(kVideoSelect) + "AND (" + kPublished + " OR v.user_id = ?1) AND v.id = ?2";
     Lock lk(app.db.mu);
     Stmt q(app.db, sql.c_str());
     q.bi(1, me).bi(2, to_id(req.matches[1]));
@@ -120,76 +220,69 @@ void register_api_routes(httplib::Server& svr, App& app) {
     send_json(res, video_json(q, me));
   });
 
-  // Counted at most once per network per video every 10 minutes.
+  // A view counts at most once per network per video every 10 minutes.
   svr.Post(R"(/api/videos/(\d+)/view)", [&](const Request& req, Response& res) {
     auto id = to_id(req.matches[1]);
     if (app.limiter.hit("view:" + client_ip(app, req) + ":" + std::to_string(id), 1, 600)) {
       Lock lk(app.db.mu);
       Stmt(app.db, "UPDATE videos SET views = views + 1 WHERE id = ?1").bi(1, id).run();
+      if (app.db.changes())
+        Stmt(app.db,
+             "INSERT INTO view_days (video_id, day, views) VALUES (?1, ?2, 1) "
+             "ON CONFLICT (video_id, day) DO UPDATE SET views = views + 1")
+            .bi(1, id).bi(2, now_s() / 86400).run();
     }
     send_json(res, json{{"ok", true}});
   });
 
-  // ---------- upload ----------
-  svr.Post("/api/videos", [&](const Request& req, Response& res) {
+  // How long someone watched: feeds the For You ranking and creator stats.
+  svr.Post(R"(/api/videos/(\d+)/watch)", [&](const Request& req, Response& res) {
+    auto id = to_id(req.matches[1]);
+    json b;
+    if (!parse_body(req, res, b)) return;
+    double secs = b.value("seconds", 0.0);
+    bool done = b.value("completed", false);
+    if (!std::isfinite(secs) || secs < 0) secs = 0;
+    secs = std::min(secs, 600.0);
+    if (app.limiter.hit("watch:" + client_ip(app, req) + ":" + std::to_string(id), 1, 60)) {
+      Lock lk(app.db.mu);
+      Stmt(app.db, "UPDATE videos SET watch_seconds = watch_seconds + ?1, completions = completions + ?2 WHERE id = ?3")
+          .bt(1, std::to_string(secs)).bi(2, done ? 1 : 0).bi(3, id).run();
+    }
+    send_json(res, json{{"ok", true}});
+  });
+
+  // Owner edits: caption, who can comment, pin.
+  svr.Put(R"(/api/videos/(\d+))", [&](const Request& req, Response& res) {
     auto u = require_user(app, req, res);
     if (!u) return;
-    if (!req.is_multipart_form_data() || !req.has_file("file"))
-      return send_error(res, 400, "Attach a video file");
-    auto file = req.get_file_value("file");
-    if (file.content.empty()) return send_error(res, 400, "The file is empty");
-    if (file.content.size() > app.cfg.max_upload_mb * 1024 * 1024)
-      return send_error(res, 413, "Video is too large (max " + std::to_string(app.cfg.max_upload_mb) + " MB)");
-    auto kind = media::sniff_video(file.content);
-    if (kind.empty())
-      return send_error(res, 415, "That file isn't a supported video. Use MP4, MOV, M4V, WebM or MKV.");
-    if (!app.limiter.hit("upload:" + std::to_string(u->id), 20, 3600))
-      return send_error(res, 429, "Upload limit reached (20 per hour)");
-    std::string caption;
-    if (req.has_file("caption")) caption = clean_text(req.get_file_value("caption").content, 300, true);
-
-    auto id = crypto::random_token(18);
-    std::string name, poster, mime;
-    std::error_code ec;
-    if (app.has_ffmpeg) {
-      // Re-encode: plays everywhere, strips location/camera metadata, makes a poster frame.
-      if (app.transcoding.fetch_add(1) >= 2) {
-        app.transcoding--;
-        return send_error(res, 503, "The server is busy processing other videos. Try again in a minute.");
-      }
-      auto tmp = fs::path(app.cfg.tmp_dir()) / (id + ".upload");
-      {
-        std::ofstream out(tmp, std::ios::binary);
-        out.write(file.content.data(), static_cast<std::streamsize>(file.content.size()));
-      }
-      auto mp4 = fs::path(app.cfg.media_dir()) / (id + ".mp4");
-      auto jpg = fs::path(app.cfg.media_dir()) / (id + ".jpg");
-      bool ok = media::transcode(tmp.string(), mp4.string(), jpg.string());
-      fs::remove(tmp, ec);
-      app.transcoding--;
-      if (!ok) return send_error(res, 422, "We couldn't process that video. Try exporting it as MP4 and upload again.");
-      name = id + ".mp4";
-      mime = "video/mp4";
-      if (fs::exists(jpg, ec)) poster = id + ".jpg";
-    } else {
-      name = id + (kind == "mp4" ? ".mp4" : ".webm");
-      mime = kind == "mp4" ? "video/mp4" : "video/webm";
-      std::ofstream out(fs::path(app.cfg.media_dir()) / name, std::ios::binary);
-      out.write(file.content.data(), static_cast<std::streamsize>(file.content.size()));
-      if (!out) return send_error(res, 500, "Could not save the file");
+    json b;
+    if (!parse_body(req, res, b)) return;
+    auto id = to_id(req.matches[1]);
+    Lock lk(app.db.mu);
+    Stmt q(app.db, "SELECT user_id FROM videos WHERE id = ?1");
+    q.bi(1, id);
+    if (!q.step()) return send_error(res, 404, "Video not found");
+    if (q.i(0) != u->id) return send_error(res, 403, "Only the creator can edit this video");
+    if (b.contains("caption"))
+      Stmt(app.db, "UPDATE videos SET caption = ?1 WHERE id = ?2")
+          .bt(1, clean_text(str_field(b, "caption"), 300, true)).bi(2, id).run();
+    if (b.contains("comments_mode")) {
+      auto m = str_field(b, "comments_mode");
+      if (m != "everyone" && m != "followers" && m != "off") return send_error(res, 400, "Unknown comment setting");
+      Stmt(app.db, "UPDATE videos SET comments_mode = ?1 WHERE id = ?2").bt(1, m).bi(2, id).run();
     }
-    try {
-      Lock lk(app.db.mu);
-      Stmt ins(app.db,
-               "INSERT INTO videos (user_id, file, mime, caption, poster, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
-      ins.bi(1, u->id).bt(2, name).bt(3, mime).bt(4, caption).bt(5, poster).bi(6, now_s());
-      ins.run();
-      send_json(res, json{{"id", app.db.last_id()}}, 201);
-    } catch (...) {
-      remove_media(app, name);
-      remove_media(app, poster);
-      throw;
+    if (b.contains("pinned")) {
+      bool pin = b.value("pinned", false);
+      if (pin) {
+        Stmt c(app.db, "SELECT COUNT(*) FROM videos WHERE user_id = ?1 AND pinned = 1 AND id <> ?2");
+        c.bi(1, u->id).bi(2, id);
+        c.step();
+        if (c.i(0) >= 3) return send_error(res, 400, "You can pin up to 3 videos. Unpin one first.");
+      }
+      Stmt(app.db, "UPDATE videos SET pinned = ?1 WHERE id = ?2").bi(1, pin ? 1 : 0).bi(2, id).run();
     }
+    send_json(res, json{{"ok", true}});
   });
 
   svr.Delete(R"(/api/videos/(\d+))", [&](const Request& req, Response& res) {
@@ -215,28 +308,39 @@ void register_api_routes(httplib::Server& svr, App& app) {
     send_json(res, json{{"ok", true}});
   });
 
-  // ---------- likes ----------
+  // ---------- likes & saves ----------
   svr.Post(R"(/api/videos/(\d+)/like)", [&](const Request& req, Response& res) {
     auto u = require_user(app, req, res);
     if (!u) return;
     auto id = to_id(req.matches[1]);
-    if (!video_exists(app, id)) return send_error(res, 404, "Video not found");
+    auto owner = visible_video_owner(app, u->id, id);
+    if (!owner) return send_error(res, 404, "Video not found");
     Lock lk(app.db.mu);
     Stmt(app.db, "DELETE FROM likes WHERE user_id = ?1 AND video_id = ?2").bi(1, u->id).bi(2, id).run();
     bool liked = app.db.changes() == 0;
     if (liked)
       Stmt(app.db, "INSERT INTO likes (user_id, video_id, created_at) VALUES (?1, ?2, ?3)")
           .bi(1, u->id).bi(2, id).bi(3, now_s()).run();
-    Stmt own(app.db, "SELECT user_id FROM videos WHERE id = ?1");
-    own.bi(1, id);
-    if (own.step()) {
-      if (liked) notify(app, own.i(0), u->id, "like", id);
-      else unnotify(app, own.i(0), u->id, "like", id);
-    }
+    if (liked) notify(app, owner, u->id, "like", id);
+    else unnotify(app, owner, u->id, "like", id);
     Stmt c(app.db, "SELECT COUNT(*) FROM likes WHERE video_id = ?1");
     c.bi(1, id);
     c.step();
     send_json(res, json{{"liked", liked}, {"likes", c.i(0)}});
+  });
+
+  svr.Post(R"(/api/videos/(\d+)/save)", [&](const Request& req, Response& res) {
+    auto u = require_user(app, req, res);
+    if (!u) return;
+    auto id = to_id(req.matches[1]);
+    if (!visible_video_owner(app, u->id, id)) return send_error(res, 404, "Video not found");
+    Lock lk(app.db.mu);
+    Stmt(app.db, "DELETE FROM saves WHERE user_id = ?1 AND video_id = ?2").bi(1, u->id).bi(2, id).run();
+    bool saved = app.db.changes() == 0;
+    if (saved)
+      Stmt(app.db, "INSERT INTO saves (user_id, video_id, created_at) VALUES (?1, ?2, ?3)")
+          .bi(1, u->id).bi(2, id).bi(3, now_s()).run();
+    send_json(res, json{{"saved", saved}});
   });
 
   // ---------- comments ----------
@@ -244,21 +348,67 @@ void register_api_routes(httplib::Server& svr, App& app) {
     auto u = current_user(app, req);
     int64_t me = u ? u->id : 0;
     bool admin = u && u->admin();
+    auto vid = to_id(req.matches[1]);
+    auto owner = visible_video_owner(app, me, vid);
+    if (!owner) return send_error(res, 404, "Video not found");
     Lock lk(app.db.mu);
+    Stmt info(app.db,
+              "SELECT v.comments_mode, u.filter_words, "
+              "EXISTS(SELECT 1 FROM follows WHERE follower_id = ?2 AND followee_id = u.id AND status = 'accepted') "
+              "FROM videos v JOIN users u ON u.id = v.user_id WHERE v.id = ?1");
+    info.bi(1, vid).bi(2, me);
+    info.step();
+    std::string mode = info.t(0);
+    std::vector<std::string> filters;
+    for (auto& w : split_words(info.t(1))) filters.push_back(lower(w));
+    bool follower = info.i(2) != 0;
+    bool can_comment = me && mode != "off" && !(mode == "followers" && !follower && me != owner);
+    if (me == owner && me) can_comment = true;
+
     Stmt q(app.db,
-           "SELECT c.id, c.body, c.created_at, u.username, u.display_name, c.user_id, v.user_id, u.avatar, u.verified "
-           "FROM comments c JOIN users u ON u.id = c.user_id JOIN videos v ON v.id = c.video_id "
-           "WHERE c.video_id = ?1 AND u.banned = 0 ORDER BY c.id DESC LIMIT 200");
-    q.bi(1, to_id(req.matches[1]));
-    json arr = json::array();
-    while (q.step())
-      arr.push_back({{"id", q.i(0)},
-                     {"body", q.t(1)},
-                     {"created_at", q.i(2)},
-                     {"author", {{"username", q.t(3)}, {"display_name", q.t(4)}, {"avatar", media_url(q.t(7))},
-                                 {"verified", q.t(8)}}},
-                     {"can_delete", me && (q.i(5) == me || q.i(6) == me || admin)}});
-    send_json(res, json{{"comments", arr}});
+           "SELECT c.id, c.body, c.created_at, u.username, u.display_name, c.user_id, u.avatar, u.verified, "
+           "c.parent_id, (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id), "
+           "EXISTS(SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?2) "
+           "FROM comments c JOIN users u ON u.id = c.user_id "
+           "WHERE c.video_id = ?1 AND u.banned = 0 "
+           "AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_id = ?2 AND b.blocked_id = c.user_id) "
+           "OR (b.blocker_id = c.user_id AND b.blocked_id = ?2)) "
+           "AND NOT EXISTS(SELECT 1 FROM mutes m WHERE m.muter_id = ?2 AND m.muted_id = c.user_id) "
+           "ORDER BY c.id ASC LIMIT 1000");
+    q.bi(1, vid).bi(2, me);
+    std::vector<json> top;
+    std::map<int64_t, json> replies;  // parent id -> array
+    int hidden = 0;
+    while (q.step()) {
+      auto body = q.t(1);
+      if (q.i(5) != me && !filters.empty()) {
+        auto lb = lower(body);
+        bool hit = std::any_of(filters.begin(), filters.end(), [&](auto& w) { return lb.find(w) != std::string::npos; });
+        if (hit) { hidden++; continue; }
+      }
+      json c{{"id", q.i(0)}, {"body", body}, {"created_at", q.i(2)},
+             {"author", {{"username", q.t(3)}, {"display_name", q.t(4)}, {"avatar", media_url(q.t(6))},
+                         {"verified", q.t(7)}, {"is_creator", q.i(5) == owner}}},
+             {"likes", q.i(9)}, {"liked", q.i(10) != 0},
+             {"can_delete", me && (q.i(5) == me || owner == me || admin)}};
+      if (q.is_null(8)) {
+        c["replies"] = json::array();
+        top.push_back(c);
+      } else {
+        replies[q.i(8)].push_back(c);
+      }
+    }
+    for (auto& c : top) {
+      auto it = replies.find(c["id"].get<int64_t>());
+      if (it != replies.end()) c["replies"] = it->second;
+    }
+    // Most-liked first, then newest.
+    std::stable_sort(top.begin(), top.end(), [](const json& a, const json& b) {
+      if (a["likes"] != b["likes"]) return a["likes"].get<int64_t>() > b["likes"].get<int64_t>();
+      return a["id"].get<int64_t>() > b["id"].get<int64_t>();
+    });
+    send_json(res, json{{"comments", top}, {"mode", mode}, {"can_comment", can_comment},
+                        {"hidden", me == owner ? hidden : 0}});
   });
 
   svr.Post(R"(/api/videos/(\d+)/comments)", [&](const Request& req, Response& res) {
@@ -271,15 +421,70 @@ void register_api_routes(httplib::Server& svr, App& app) {
     auto body = clean_text(str_field(b, "body"), 500, true);
     if (body.empty()) return send_error(res, 400, "Write something first");
     auto id = to_id(req.matches[1]);
-    if (!video_exists(app, id)) return send_error(res, 404, "Video not found");
-    Lock lk(app.db.mu);
-    Stmt(app.db, "INSERT INTO comments (video_id, user_id, body, created_at) VALUES (?1, ?2, ?3, ?4)")
-        .bi(1, id).bi(2, u->id).bt(3, body).bi(4, now_s()).run();
+    auto owner = visible_video_owner(app, u->id, id);
+    if (!owner) return send_error(res, 404, "Video not found");
+    int64_t parent = b.value("parent_id", int64_t(0)), parent_author = 0;
+    {
+      Lock lk(app.db.mu);
+      Stmt m(app.db,
+             "SELECT v.comments_mode, EXISTS(SELECT 1 FROM follows WHERE follower_id = ?2 AND followee_id = v.user_id "
+             "AND status = 'accepted') FROM videos v WHERE v.id = ?1");
+      m.bi(1, id).bi(2, u->id);
+      m.step();
+      if (u->id != owner) {
+        if (m.t(0) == "off") return send_error(res, 403, "Comments are turned off for this video");
+        if (m.t(0) == "followers" && !m.i(1))
+          return send_error(res, 403, "Only people who follow this creator can comment");
+      }
+      if (parent) {
+        Stmt p(app.db, "SELECT COALESCE(parent_id, id), user_id FROM comments WHERE id = ?1 AND video_id = ?2");
+        p.bi(1, parent).bi(2, id);
+        if (!p.step()) return send_error(res, 404, "The comment you're replying to is gone");
+        parent = p.i(0);  // replies to replies attach to the top comment
+        parent_author = p.i(1);
+      }
+      Stmt ins(app.db, "INSERT INTO comments (video_id, user_id, body, parent_id, created_at) VALUES (?1, ?2, ?3, ?4, ?5)");
+      ins.bi(1, id).bi(2, u->id).bt(3, body).bi(5, now_s());
+      if (parent) ins.bi(4, parent);
+      else ins.bnull(4);
+      ins.run();
+    }
     auto comment_id = app.db.last_id();
-    Stmt own(app.db, "SELECT user_id FROM videos WHERE id = ?1");
-    own.bi(1, id);
-    if (own.step()) notify(app, own.i(0), u->id, "comment", id, body);
+    notify(app, owner, u->id, "comment", id, body);
+    if (parent_author && parent_author != owner) notify(app, parent_author, u->id, "reply", id, body);
+    notify_mentions(app, u->id, body, id, {owner, parent_author});
     send_json(res, json{{"id", comment_id}}, 201);
+  });
+
+  svr.Post(R"(/api/comments/(\d+)/like)", [&](const Request& req, Response& res) {
+    auto u = require_user(app, req, res);
+    if (!u) return;
+    auto id = to_id(req.matches[1]);
+    int64_t vid = 0, author = 0;
+    std::string body;
+    {
+      Lock lk(app.db.mu);
+      Stmt q(app.db, "SELECT video_id, user_id, body FROM comments WHERE id = ?1");
+      q.bi(1, id);
+      if (!q.step()) return send_error(res, 404, "Comment not found");
+      vid = q.i(0);
+      author = q.i(1);
+      body = q.t(2);
+    }
+    if (!visible_video_owner(app, u->id, vid) || blocked_between(app, u->id, author))
+      return send_error(res, 404, "Comment not found");
+    Lock lk(app.db.mu);
+    Stmt(app.db, "DELETE FROM comment_likes WHERE user_id = ?1 AND comment_id = ?2").bi(1, u->id).bi(2, id).run();
+    bool liked = app.db.changes() == 0;
+    if (liked) {
+      Stmt(app.db, "INSERT INTO comment_likes (user_id, comment_id, created_at) VALUES (?1, ?2, ?3)")
+          .bi(1, u->id).bi(2, id).bi(3, now_s()).run();
+      notify(app, author, u->id, "comment_like", vid, body);
+    }
+    Stmt c(app.db, "SELECT COUNT(*) FROM comment_likes WHERE comment_id = ?1");
+    c.bi(1, id);
+    c.step();
+    send_json(res, json{{"liked", liked}, {"likes", c.i(0)}});
   });
 
   svr.Delete(R"(/api/comments/(\d+))", [&](const Request& req, Response& res) {
@@ -287,12 +492,10 @@ void register_api_routes(httplib::Server& svr, App& app) {
     if (!u) return;
     auto id = to_id(req.matches[1]);
     Lock lk(app.db.mu);
-    Stmt q(app.db,
-           "SELECT c.user_id, v.user_id FROM comments c JOIN videos v ON v.id = c.video_id WHERE c.id = ?1");
+    Stmt q(app.db, "SELECT c.user_id, v.user_id FROM comments c JOIN videos v ON v.id = c.video_id WHERE c.id = ?1");
     q.bi(1, id);
     if (!q.step()) return send_error(res, 404, "Comment not found");
-    if (q.i(0) != u->id && q.i(1) != u->id && !u->admin())
-      return send_error(res, 403, "You can't delete this comment");
+    if (q.i(0) != u->id && q.i(1) != u->id && !u->admin()) return send_error(res, 403, "You can't delete this comment");
     bool by_admin = q.i(0) != u->id && q.i(1) != u->id;
     Stmt(app.db, "DELETE FROM comments WHERE id = ?1").bi(1, id).run();
     if (by_admin) audit(app, u->id, "delete_comment", "comment " + std::to_string(id));
@@ -308,7 +511,7 @@ void register_api_routes(httplib::Server& svr, App& app) {
     auto reason = clean_text(str_field(b, "reason"), 300, false);
     if (reason.empty()) return send_error(res, 400, "Choose a reason");
     auto id = to_id(req.matches[1]);
-    if (!video_exists(app, id)) return send_error(res, 404, "Video not found");
+    if (!visible_video_owner(app, u->id, id)) return send_error(res, 404, "Video not found");
     Lock lk(app.db.mu);
     Stmt(app.db,
          "INSERT INTO reports (video_id, reporter_id, reason, created_at) VALUES (?1, ?2, ?3, ?4) "
@@ -323,25 +526,41 @@ void register_api_routes(httplib::Server& svr, App& app) {
     Lock lk(app.db.mu);
     Stmt q(app.db,
            "SELECT u.id, u.username, u.display_name, u.bio, u.created_at, u.role, "
-           "(SELECT COUNT(*) FROM follows WHERE followee_id = u.id), "
-           "(SELECT COUNT(*) FROM follows WHERE follower_id = u.id), "
+           "(SELECT COUNT(*) FROM follows WHERE followee_id = u.id AND status = 'accepted'), "
+           "(SELECT COUNT(*) FROM follows WHERE follower_id = u.id AND status = 'accepted'), "
            "(SELECT COUNT(*) FROM likes l JOIN videos v ON v.id = l.video_id WHERE v.user_id = u.id), "
-           "EXISTS(SELECT 1 FROM follows WHERE follower_id = ?2 AND followee_id = u.id), "
-           "u.avatar, u.banner, u.website, u.location, u.accent, u.verified "
+           "EXISTS(SELECT 1 FROM follows WHERE follower_id = ?2 AND followee_id = u.id AND status = 'accepted'), "
+           "u.avatar, u.banner, u.website, u.location, u.accent, u.verified, u.private, "
+           "EXISTS(SELECT 1 FROM follows WHERE follower_id = ?2 AND followee_id = u.id AND status = 'pending'), "
+           "EXISTS(SELECT 1 FROM blocks WHERE blocker_id = ?2 AND blocked_id = u.id), "
+           "EXISTS(SELECT 1 FROM blocks WHERE blocker_id = u.id AND blocked_id = ?2), "
+           "EXISTS(SELECT 1 FROM mutes WHERE muter_id = ?2 AND muted_id = u.id), "
+           "EXISTS(SELECT 1 FROM follows WHERE follower_id = u.id AND followee_id = ?2 AND status = 'accepted') "
            "FROM users u WHERE u.username = ?1 AND u.banned = 0");
     q.bt(1, std::string(req.matches[1])).bi(2, me);
-    if (!q.step()) return send_error(res, 404, "User not found");
+    if (!q.step() || q.i(19)) return send_error(res, 404, "User not found");  // they blocked you
     int64_t uid = q.i(0);
+    if (q.i(18))  // you blocked them: show just enough to unblock
+      return send_json(res, json{{"username", q.t(1)}, {"display_name", q.t(2)}, {"avatar", media_url(q.t(10))},
+                                 {"blocked", true}});
+    bool is_me = uid == me, following = q.i(9) != 0, priv = q.i(16) != 0;
+    bool locked = priv && !is_me && !following;
     json user{{"username", q.t(1)},  {"display_name", q.t(2)}, {"bio", q.t(3)},
               {"joined", q.i(4)},    {"admin", q.t(5) == "admin"}, {"owner", q.t(1) == app.cfg.owner},
               {"followers", q.i(6)}, {"following_count", q.i(7)}, {"likes", q.i(8)},
-              {"following", q.i(9) != 0}, {"is_me", uid == me},
+              {"following", following}, {"requested", q.i(17) != 0}, {"is_me", is_me},
               {"avatar", media_url(q.t(10))}, {"banner", media_url(q.t(11))}, {"website", q.t(12)},
-              {"location", q.t(13)}, {"accent", q.t(14)}, {"verified", q.t(15)}};
-    std::string sql = std::string(kVideoSelect) + "AND v.user_id = ?2 ORDER BY v.id DESC LIMIT 120";
-    Stmt v(app.db, sql.c_str());
-    v.bi(1, me).bi(2, uid);
-    user["videos"] = video_list(v, me);
+              {"location", q.t(13)}, {"accent", q.t(14)}, {"verified", q.t(15)}, {"private", priv},
+              {"locked", locked}, {"muted", q.i(20) != 0}, {"follows_you", q.i(21) != 0}};
+    if (locked) {
+      user["videos"] = json::array();
+    } else {
+      std::string sql = std::string(kVideoSelect) + "AND v.user_id = ?2 AND (" + kPublished +
+                        " OR v.user_id = ?1) ORDER BY v.pinned DESC, v.id DESC LIMIT 200";
+      Stmt v(app.db, sql.c_str());
+      v.bi(1, me).bi(2, uid);
+      user["videos"] = video_list(v, me);
+    }
     send_json(res, user);
   });
 
@@ -349,26 +568,41 @@ void register_api_routes(httplib::Server& svr, App& app) {
     auto u = require_user(app, req, res);
     if (!u) return;
     Lock lk(app.db.mu);
-    Stmt q(app.db, "SELECT id FROM users WHERE username = ?1 AND banned = 0");
+    Stmt q(app.db, "SELECT id, private FROM users WHERE username = ?1 AND banned = 0");
     q.bt(1, std::string(req.matches[1]));
     if (!q.step()) return send_error(res, 404, "User not found");
     int64_t target = q.i(0);
+    bool priv = q.i(1) != 0;
     if (target == u->id) return send_error(res, 400, "You can't follow yourself");
+    if (blocked_between(app, u->id, target)) return send_error(res, 403, "You can't follow this account");
     Stmt(app.db, "DELETE FROM follows WHERE follower_id = ?1 AND followee_id = ?2").bi(1, u->id).bi(2, target).run();
-    bool following = app.db.changes() == 0;
-    if (following)
-      Stmt(app.db, "INSERT INTO follows (follower_id, followee_id, created_at) VALUES (?1, ?2, ?3)")
-          .bi(1, u->id).bi(2, target).bi(3, now_s()).run();
-    if (following) notify(app, target, u->id, "follow", 0);
-    else unnotify(app, target, u->id, "follow", 0);
-    send_json(res, json{{"following", following}});
+    if (app.db.changes()) {  // unfollow or cancel a request
+      unnotify(app, target, u->id, "follow", 0);
+      unnotify(app, target, u->id, "follow_request", 0);
+      return send_json(res, json{{"following", false}, {"requested", false}});
+    }
+    Stmt(app.db, "INSERT INTO follows (follower_id, followee_id, status, created_at) VALUES (?1, ?2, ?3, ?4)")
+        .bi(1, u->id).bi(2, target).bt(3, priv ? "pending" : "accepted").bi(4, now_s()).run();
+    notify(app, target, u->id, priv ? "follow_request" : "follow", 0);
+    send_json(res, json{{"following", !priv}, {"requested", priv}});
   });
 
   svr.Get("/api/me/liked", [&](const Request& req, Response& res) {
     auto me = me_id(app, req);
     if (!me) return send_error(res, 401, "Please sign in first");
-    std::string sql = std::string(kVideoSelect) +
-                      "AND v.id IN (SELECT video_id FROM likes WHERE user_id = ?1) ORDER BY v.id DESC LIMIT 120";
+    std::string sql = std::string(kVideoSelect) + "AND " + kPublished +
+                      " AND v.id IN (SELECT video_id FROM likes WHERE user_id = ?1) ORDER BY v.id DESC LIMIT 200";
+    Lock lk(app.db.mu);
+    Stmt q(app.db, sql.c_str());
+    q.bi(1, me);
+    send_json(res, json{{"videos", video_list(q, me)}});
+  });
+
+  svr.Get("/api/me/saved", [&](const Request& req, Response& res) {
+    auto me = me_id(app, req);
+    if (!me) return send_error(res, 401, "Please sign in first");
+    std::string sql = std::string(kVideoSelect) + "AND " + kPublished +
+                      " AND v.id IN (SELECT video_id FROM saves WHERE user_id = ?1) ORDER BY v.id DESC LIMIT 200";
     Lock lk(app.db.mu);
     Stmt q(app.db, sql.c_str());
     q.bi(1, me);
@@ -383,16 +617,18 @@ void register_api_routes(httplib::Server& svr, App& app) {
     auto pat = like_pattern(term);
     Lock lk(app.db.mu);
     Stmt users(app.db,
-               "SELECT username, display_name, avatar, verified FROM users WHERE banned = 0 AND "
-               "(username LIKE ?1 ESCAPE '\\' OR display_name LIKE ?1 ESCAPE '\\') LIMIT 12");
-    users.bt(1, pat);
+               "SELECT username, display_name, avatar, verified, private FROM users u WHERE banned = 0 AND "
+               "(username LIKE ?1 ESCAPE '\\' OR display_name LIKE ?1 ESCAPE '\\') "
+               "AND NOT EXISTS(SELECT 1 FROM blocks b WHERE (b.blocker_id = ?2 AND b.blocked_id = u.id) "
+               "OR (b.blocker_id = u.id AND b.blocked_id = ?2)) LIMIT 12");
+    users.bt(1, pat).bi(2, me);
     json ua = json::array();
     while (users.step())
       ua.push_back({{"username", users.t(0)}, {"display_name", users.t(1)}, {"avatar", media_url(users.t(2))},
-                    {"verified", users.t(3)}});
-    std::string sql = std::string(kVideoSelect) +
-                      "AND (v.caption LIKE ?2 ESCAPE '\\' OR u.username LIKE ?2 ESCAPE '\\') "
-                      "ORDER BY v.id DESC LIMIT 48";
+                    {"verified", users.t(3)}, {"private", users.i(4) != 0}});
+    std::string sql = std::string(kVideoSelect) + "AND " + kPublished + " AND " + kNotMuted +
+                      "AND (v.caption LIKE ?2 ESCAPE '\\' OR u.username LIKE ?2 ESCAPE '\\' "
+                      "OR v.sound_name LIKE ?2 ESCAPE '\\') ORDER BY v.id DESC LIMIT 48";
     Stmt v(app.db, sql.c_str());
     v.bi(1, me).bt(2, pat);
     send_json(res, json{{"users", ua}, {"videos", video_list(v, me)}});
@@ -402,18 +638,17 @@ void register_api_routes(httplib::Server& svr, App& app) {
     std::map<std::string, int> counts;
     {
       Lock lk(app.db.mu);
-      Stmt q(app.db, "SELECT caption FROM videos ORDER BY id DESC LIMIT 500");
+      std::string sql = std::string("SELECT v.caption FROM videos v JOIN users u ON u.id = v.user_id "
+                                    "WHERE u.banned = 0 AND u.private = 0 AND ") +
+                        kPublished + " ORDER BY v.id DESC LIMIT 500";
+      Stmt q(app.db, sql.c_str());
       while (q.step()) {
         auto c = q.t(0);
         for (std::size_t i = 0; i < c.size(); i++) {
           if (c[i] != '#') continue;
           std::size_t j = i + 1;
           while (j < c.size() && (std::isalnum(static_cast<unsigned char>(c[j])) || c[j] == '_')) j++;
-          if (j - i > 1 && j - i <= 40) {
-            std::string tag = c.substr(i + 1, j - i - 1);
-            for (auto& ch : tag) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            counts[tag]++;
-          }
+          if (j - i > 1 && j - i <= 40) counts[lower(c.substr(i + 1, j - i - 1))]++;
           i = j - 1;
         }
       }

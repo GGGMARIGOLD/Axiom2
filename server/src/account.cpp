@@ -16,7 +16,12 @@ void notify(App& app, int64_t user_id, int64_t actor_id, const std::string& type
             const std::string& text) {
   if (!user_id || user_id == actor_id) return;
   Lock lk(app.db.mu);
-  if (type != "comment") unnotify(app, user_id, actor_id, type, video_id);  // no duplicates on re-like/re-follow
+  Stmt blk(app.db,
+           "SELECT 1 FROM blocks WHERE (blocker_id = ?1 AND blocked_id = ?2) OR (blocker_id = ?2 AND blocked_id = ?1)");
+  blk.bi(1, user_id).bi(2, actor_id);
+  if (blk.step()) return;  // blocked people never reach each other's inbox
+  if (type == "like" || type == "follow" || type == "follow_request" || type == "follow_accept")
+    unnotify(app, user_id, actor_id, type, video_id);  // no duplicates on re-like/re-follow
   Stmt ins(app.db,
            "INSERT INTO notifications (user_id, actor_id, type, video_id, text, created_at) "
            "VALUES (?1, ?2, ?3, ?4, ?5, ?6)");
@@ -116,11 +121,15 @@ void register_account_routes(httplib::Server& svr, App& app) {
     auto u = current_user(app, req);
     if (!u) return send_error(res, 401, "Please sign in first");
     Lock lk(app.db.mu);
-    Stmt q(app.db, "SELECT display_name, bio, website, location, accent, avatar, banner, verified FROM users WHERE id = ?1");
+    Stmt q(app.db,
+           "SELECT display_name, bio, website, location, accent, avatar, banner, verified, private, filter_words, "
+           "email, email_verified, totp_enabled FROM users WHERE id = ?1");
     q.bi(1, u->id);
     q.step();
     json j{{"display_name", q.t(0)}, {"bio", q.t(1)}, {"website", q.t(2)}, {"location", q.t(3)}, {"accent", q.t(4)},
-           {"avatar", media_url(q.t(5))}, {"banner", media_url(q.t(6))}, {"verified", q.t(7)}, {"request", nullptr}};
+           {"avatar", media_url(q.t(5))}, {"banner", media_url(q.t(6))}, {"verified", q.t(7)}, {"request", nullptr},
+           {"private", q.i(8) != 0}, {"filter_words", q.t(9)}, {"email", q.t(10)}, {"email_verified", q.i(11) != 0},
+           {"totp_enabled", q.i(12) != 0}};
     Stmt r(app.db, "SELECT kind, note, status, created_at FROM verification_requests WHERE user_id = ?1");
     r.bi(1, u->id);
     if (r.step()) j["request"] = {{"kind", r.t(0)}, {"note", r.t(1)}, {"status", r.t(2)}, {"created_at", r.i(3)}};

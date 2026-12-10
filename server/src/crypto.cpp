@@ -2,8 +2,10 @@
 
 #include <openssl/crypto.h>
 #include <openssl/evp.h>
+#include <openssl/hmac.h>
 #include <openssl/rand.h>
 
+#include <cstdio>
 #include <stdexcept>
 #include <vector>
 
@@ -126,6 +128,60 @@ bool verify_password(const std::string& password, const std::string& stored) {
   if (!b64url_decode(parts[4], salt) || !b64url_decode(parts[5], expected)) return false;
   if (!scrypt(password, salt, logN, r, p, actual)) return false;
   return ct_equal(actual, expected);
+}
+
+std::string base32(const std::string& raw) {
+  static const char* a = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  std::string out;
+  unsigned buf = 0;
+  int bits = 0;
+  for (unsigned char c : raw) {
+    buf = (buf << 8) | c;
+    bits += 8;
+    while (bits >= 5) {
+      out.push_back(a[(buf >> (bits - 5)) & 31]);
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out.push_back(a[(buf << (5 - bits)) & 31]);
+  return out;
+}
+
+bool base32_decode(const std::string& in, std::string& out) {
+  out.clear();
+  unsigned buf = 0;
+  int bits = 0;
+  for (char ch : in) {
+    if (ch == '=' || ch == ' ') continue;
+    int v;
+    if (ch >= 'A' && ch <= 'Z') v = ch - 'A';
+    else if (ch >= 'a' && ch <= 'z') v = ch - 'a';
+    else if (ch >= '2' && ch <= '7') v = ch - '2' + 26;
+    else return false;
+    buf = (buf << 5) | unsigned(v);
+    bits += 5;
+    if (bits >= 8) {
+      out.push_back(static_cast<char>((buf >> (bits - 8)) & 0xFF));
+      bits -= 8;
+    }
+  }
+  return true;
+}
+
+std::string totp(const std::string& secret_raw, int64_t step) {
+  unsigned char msg[8];
+  for (int i = 7; i >= 0; i--) {
+    msg[i] = static_cast<unsigned char>(step & 0xFF);
+    step >>= 8;
+  }
+  unsigned char mac[EVP_MAX_MD_SIZE];
+  unsigned int len = 0;
+  HMAC(EVP_sha1(), secret_raw.data(), static_cast<int>(secret_raw.size()), msg, 8, mac, &len);
+  int off = mac[len - 1] & 0x0F;
+  uint32_t code = ((mac[off] & 0x7F) << 24) | (mac[off + 1] << 16) | (mac[off + 2] << 8) | mac[off + 3];
+  char out[8];
+  std::snprintf(out, sizeof out, "%06u", code % 1000000);
+  return out;
 }
 
 }  // namespace axiom::crypto

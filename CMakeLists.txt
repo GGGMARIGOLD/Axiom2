@@ -11,6 +11,7 @@ endif()
 find_package(OpenSSL REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(Threads REQUIRED)
+find_package(CURL REQUIRED)
 
 # Embed the SQL schema into the binary.
 set(SCHEMA_FILE ${CMAKE_SOURCE_DIR}/server/sql/schema.sql)
@@ -25,6 +26,12 @@ add_executable(axiom-server
   server/src/admin.cpp
   server/src/account.cpp
   server/src/media.cpp
+  server/src/social.cpp
+  server/src/create.cpp
+  server/src/messages.cpp
+  server/src/mail.cpp
+  server/src/security.cpp
+  server/src/insights.cpp
   server/src/crypto.cpp
   server/src/db.cpp
 )
@@ -34,7 +41,7 @@ target_include_directories(axiom-server PRIVATE
 )
 target_include_directories(axiom-server SYSTEM PRIVATE third_party)
 target_compile_definitions(axiom-server PRIVATE CPPHTTPLIB_THREAD_POOL_COUNT=16)
-target_link_libraries(axiom-server PRIVATE OpenSSL::Crypto SQLite::SQLite3 Threads::Threads)
+target_link_libraries(axiom-server PRIVATE OpenSSL::Crypto SQLite::SQLite3 Threads::Threads CURL::libcurl)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(axiom-server PRIVATE -Wall -Wextra -Wpedantic

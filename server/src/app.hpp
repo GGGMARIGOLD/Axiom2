@@ -31,6 +31,9 @@ struct Config {
   // This account is always an admin: it can't be demoted, suspended or deleted,
   // and the username can only be registered with the setup code printed at startup.
   std::string owner = "marigold";
+  std::string public_url;  // e.g. https://axiom.example.com, used in emails and link previews
+  // Email (optional). Without smtp_url, emails are printed in the terminal.
+  std::string smtp_url, smtp_user, smtp_pass, mail_from;
 
   std::string cookie_name() const { return secure_cookies ? "__Host-axiom_session" : "axiom_session"; }
   std::string media_dir() const { return data_dir + "/media"; }
@@ -59,6 +62,10 @@ struct App {
   RateLimiter limiter;
   std::string owner_code;  // one-time code to claim the owner username; empty once claimed
   bool has_ffmpeg = false;
+  // Half-finished sign-ins waiting for a two-factor code (ticket -> user), kept in memory for 5 minutes.
+  struct Ticket { int64_t user; int64_t expires; int attempts; };
+  std::mutex ticket_mu;
+  std::unordered_map<std::string, Ticket> tickets;
   std::atomic<int> transcoding{0};
   App(Config c, const std::string& db_path) : cfg(std::move(c)), db(db_path) {}
 };
@@ -111,6 +118,16 @@ void register_auth_routes(httplib::Server& svr, App& app);
 void register_api_routes(httplib::Server& svr, App& app);
 void register_admin_routes(httplib::Server& svr, App& app);
 void register_account_routes(httplib::Server& svr, App& app);
+void register_social_routes(httplib::Server& svr, App& app);
+void register_create_routes(httplib::Server& svr, App& app);
+void register_message_routes(httplib::Server& svr, App& app);
+int64_t unread_messages(App& app, int64_t user);
+void register_security_routes(httplib::Server& svr, App& app);
+void register_insight_routes(httplib::Server& svr, App& app);
+void send_email(App& app, const std::string& to, const std::string& subject, const std::string& body);
+void send_verification_email(App& app, const Request& req, int64_t user);
+// The site's public address, for links in emails and previews.
+std::string public_base(const App& app, const Request& req);
 void audit(App& app, int64_t admin_id, const std::string& action, const std::string& target);
 
 }  // namespace axiom

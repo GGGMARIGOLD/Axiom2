@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   id          INTEGER PRIMARY KEY,
   user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- who receives it
   actor_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- who did it
-  type        TEXT    NOT NULL CHECK (type IN ('like', 'comment', 'follow')),
+  type        TEXT    NOT NULL,   -- like, comment, reply, mention, comment_like, follow, follow_request, follow_accept, message
   video_id    INTEGER REFERENCES videos(id) ON DELETE CASCADE,
   text        TEXT    NOT NULL DEFAULT '',
   seen        INTEGER NOT NULL DEFAULT 0,
@@ -99,4 +99,98 @@ CREATE TABLE IF NOT EXISTS verification_requests (
   note        TEXT    NOT NULL DEFAULT '',
   status      TEXT    NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'denied')),
   created_at  INTEGER NOT NULL
+);
+
+-- ---------- v2: safety, collections, analytics, messaging, accounts ----------
+CREATE TABLE IF NOT EXISTS blocks (
+  blocker_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (blocker_id, blocked_id)
+);
+CREATE INDEX IF NOT EXISTS idx_blocks_blocked ON blocks(blocked_id);
+
+CREATE TABLE IF NOT EXISTS mutes (
+  muter_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  muted_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (muter_id, muted_id)
+);
+
+CREATE TABLE IF NOT EXISTS saves (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  video_id    INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, video_id)
+);
+
+CREATE TABLE IF NOT EXISTS comment_likes (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  comment_id  INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, comment_id)
+);
+CREATE INDEX IF NOT EXISTS idx_comment_likes_comment ON comment_likes(comment_id);
+
+CREATE TABLE IF NOT EXISTS playlists (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title       TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_playlists_user ON playlists(user_id);
+
+CREATE TABLE IF NOT EXISTS playlist_items (
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  video_id    INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  added_at    INTEGER NOT NULL,
+  PRIMARY KEY (playlist_id, video_id)
+);
+
+-- Views per video per day (UTC), for creator and admin charts.
+CREATE TABLE IF NOT EXISTS view_days (
+  video_id    INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  day         INTEGER NOT NULL,   -- days since 1970-01-01
+  views       INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (video_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS messages (
+  id            INTEGER PRIMARY KEY,
+  sender_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  recipient_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body          TEXT    NOT NULL,
+  video_id      INTEGER REFERENCES videos(id) ON DELETE SET NULL,   -- a shared video, optional
+  seen          INTEGER NOT NULL DEFAULT 0,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, recipient_id, id);
+CREATE INDEX IF NOT EXISTS idx_messages_recipient ON messages(recipient_id, seen);
+
+-- Accepted message requests: who may message whom without following.
+CREATE TABLE IF NOT EXISTS message_accepts (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,   -- the recipient who accepted
+  other_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, other_id)
+);
+
+-- Site-wide settings, e.g. the announcement banner.
+CREATE TABLE IF NOT EXISTS settings (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL
+);
+
+-- Email verification and password-reset links. Only a hash of the token is stored.
+CREATE TABLE IF NOT EXISTS email_tokens (
+  token_hash  TEXT    PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose     TEXT    NOT NULL CHECK (purpose IN ('verify', 'reset')),
+  expires_at  INTEGER NOT NULL
+);
+
+-- Two-factor recovery codes (hashed), each usable once.
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  code_hash   TEXT    NOT NULL,
+  PRIMARY KEY (user_id, code_hash)
 );
