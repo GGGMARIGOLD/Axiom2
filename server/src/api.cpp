@@ -47,7 +47,13 @@ json video_json(const Stmt& q, int64_t me) {
               {"overlays", overlays},
               {"sound", {{"id", sound_id}, {"name", sound_name}}},
               {"duet_of", q.is_null(23) ? json(nullptr) : json(q.i(23))},
-              {"duration", q.t(27).empty() ? 0.0 : std::stod(q.t(27))}};
+              {"duration", q.t(27).empty() ? 0.0 : std::stod(q.t(27))},
+              {"position", q.is_null(29) ? 0.0 : std::stod(q.t(29))},
+              {"title", q.t(30)},
+              {"kind", q.t(31)},
+              {"processing", q.i(32)},
+              {"reposts", q.i(33)},
+              {"reposted", q.i(34) != 0}};
 }
 
 json video_list(Stmt& q, int64_t me) {
@@ -176,16 +182,20 @@ void register_api_routes(httplib::Server& svr, App& app) {
     if (following && !me) return send_error(res, 401, "Sign in to see who you follow");
     int64_t cursor = to_id(req.get_param_value("cursor"));
     if (!cursor) cursor = to_id(req.get_param_value("before"));
-    std::string sql = std::string(kVideoSelect) + "AND " + kPublished + " AND " + kNotMuted;
+    // kind=short (vertical, under 3 minutes) or kind=video (3 minutes and longer).
+    std::string kind = req.get_param_value("kind") == "video" ? "video" : "short";
+    int64_t page = std::clamp<int64_t>(to_id(req.get_param_value("limit")), 0, 24);
+    if (!page) page = kind == "video" ? 12 : 8;
+    std::string sql = std::string(kVideoSelect) + "AND " + kPublished + " AND " + kNotMuted + "AND v.kind = '" + kind + "' ";
     if (following) {
       sql += "AND v.user_id IN (SELECT followee_id FROM follows WHERE follower_id = ?1 AND status = 'accepted') "
-             "AND (?2 = 0 OR v.id < ?2) ORDER BY v.id DESC LIMIT 8";
+             "AND (?2 = 0 OR v.id < ?2) ORDER BY v.id DESC LIMIT ?3";
       Lock lk(app.db.mu);
       Stmt q(app.db, sql.c_str());
-      q.bi(1, me).bi(2, cursor);
+      q.bi(1, me).bi(2, cursor).bi(3, page);
       auto vids = video_list(q, me);
       json out{{"videos", vids}, {"next", nullptr}};
-      if (vids.size() == 8) out["next"] = vids.back()["id"];
+      if (static_cast<int64_t>(vids.size()) == page) out["next"] = vids.back()["id"];
       return send_json(res, out);
     }
     // For You: score the newest 600 videos, then page through the ranking.
@@ -204,9 +214,10 @@ void register_api_routes(httplib::Server& svr, App& app) {
     std::stable_sort(ranked.begin(), ranked.end(), [](auto& a, auto& b) { return a.first > b.first; });
     json vids = json::array();
     std::size_t start = static_cast<std::size_t>(std::max<int64_t>(0, cursor));
-    for (std::size_t i = start; i < ranked.size() && i < start + 8; i++) vids.push_back(ranked[i].second);
+    std::size_t n = static_cast<std::size_t>(page);
+    for (std::size_t i = start; i < ranked.size() && i < start + n; i++) vids.push_back(ranked[i].second);
     json out{{"videos", vids}, {"next", nullptr}};
-    if (start + 8 < ranked.size()) out["next"] = start + 8;
+    if (start + n < ranked.size()) out["next"] = start + n;
     send_json(res, out);
   });
 

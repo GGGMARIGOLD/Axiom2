@@ -218,3 +218,73 @@ CREATE TABLE IF NOT EXISTS post_likes (
   created_at  INTEGER NOT NULL,
   PRIMARY KEY (user_id, post_id)
 );
+
+-- ---------- v3: long videos vs shorts, post comments & polls, reposts, stories, history ----------
+CREATE TABLE IF NOT EXISTS post_comments (
+  id          INTEGER PRIMARY KEY,
+  post_id     INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  parent_id   INTEGER REFERENCES post_comments(id) ON DELETE CASCADE,
+  body        TEXT    NOT NULL,
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_post_comments_post ON post_comments(post_id);
+
+CREATE TABLE IF NOT EXISTS post_comment_likes (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  comment_id  INTEGER NOT NULL REFERENCES post_comments(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, comment_id)
+);
+
+CREATE TABLE IF NOT EXISTS post_polls (
+  post_id     INTEGER PRIMARY KEY REFERENCES posts(id) ON DELETE CASCADE,
+  options     TEXT    NOT NULL   -- JSON array of 2-4 strings
+);
+
+CREATE TABLE IF NOT EXISTS poll_votes (
+  post_id     INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  option      INTEGER NOT NULL,
+  PRIMARY KEY (post_id, user_id)
+);
+
+-- A repost shares someone else's video or post on your channel.
+CREATE TABLE IF NOT EXISTS reposts (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  video_id    INTEGER REFERENCES videos(id) ON DELETE CASCADE,
+  post_id     INTEGER REFERENCES posts(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  UNIQUE (user_id, video_id),
+  UNIQUE (user_id, post_id)
+);
+CREATE INDEX IF NOT EXISTS idx_reposts_user ON reposts(user_id, id);
+
+-- Stories disappear 24 hours after posting.
+CREATE TABLE IF NOT EXISTS stories (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  file        TEXT    NOT NULL UNIQUE,
+  media       TEXT    NOT NULL CHECK (media IN ('image', 'video')),
+  created_at  INTEGER NOT NULL,
+  expires_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stories_user ON stories(user_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS story_views (
+  story_id    INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  viewed_at   INTEGER NOT NULL,
+  PRIMARY KEY (story_id, user_id)
+);
+
+-- What each person watched and how far they got (for "resume" and the History page).
+CREATE TABLE IF NOT EXISTS watch_history (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  video_id    INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  position    REAL    NOT NULL DEFAULT 0,
+  watched_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, video_id)
+);
+CREATE INDEX IF NOT EXISTS idx_history_user ON watch_history(user_id, watched_at);

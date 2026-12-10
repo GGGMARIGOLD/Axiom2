@@ -77,6 +77,13 @@ void migrate(Db& db) {
   ensure_column(db, "videos", "watch_seconds", "REAL NOT NULL DEFAULT 0");
   ensure_column(db, "videos", "completions", "INTEGER NOT NULL DEFAULT 0");
   db.exec("CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_id)");
+  // v3: long videos vs shorts, background processing, history
+  ensure_column(db, "videos", "title", "TEXT NOT NULL DEFAULT ''");
+  ensure_column(db, "videos", "kind", "TEXT NOT NULL DEFAULT 'short' CHECK (kind IN ('short', 'video'))");
+  ensure_column(db, "videos", "processing", "INTEGER NOT NULL DEFAULT 0");  // 0 ready, 1 processing, 2 failed
+  ensure_column(db, "users", "history_paused", "INTEGER NOT NULL DEFAULT 0");
+  db.exec("UPDATE videos SET kind = 'video' WHERE duration >= 180 AND kind = 'short'");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_videos_kind ON videos(kind, id)");
 
   // Older databases limited notification types with a CHECK; rebuild the table without it.
   std::string notif_sql;
@@ -201,6 +208,24 @@ int main(int argc, char** argv) {
   g_server = &svr;
   svr.new_task_queue = [] { return new httplib::ThreadPool(16); };
   svr.set_payload_max_length((cfg.max_upload_mb + 2) * 1024 * 1024);
+  // Size limits per route, checked from the headers before any of the body is read. Only video uploads
+  // (which stream to disk) may be large; everything else is held in memory, so it stays small.
+  svr.set_pre_routing_handler([&cfg](const Request& req, Response& res) {
+    if (req.method == "GET" || req.method == "HEAD" || req.method == "OPTIONS") return httplib::Server::HandlerResponse::Unhandled;
+    std::size_t mb = 1;
+    if (req.path == "/api/videos") mb = cfg.max_upload_mb + 1;
+    else if (req.path == "/api/stories") mb = 60;
+    else if (req.path == "/api/posts") mb = 40;
+    else if (req.path == "/api/me/avatar" || req.path == "/api/me/banner" || req.path.find("/thumbnail-image") != std::string::npos) mb = 12;
+    bool has_len = req.has_header("Content-Length");
+    if ((has_len && req.get_header_value_u64("Content-Length") > mb * 1024 * 1024) ||
+        (!has_len && req.has_header("Transfer-Encoding") && mb == 1)) {
+      res.set_header("Connection", "close");
+      send_error(res, 413, "That's too large");
+      return httplib::Server::HandlerResponse::Handled;
+    }
+    return httplib::Server::HandlerResponse::Unhandled;
+  });
   svr.set_read_timeout(30, 0);
   svr.set_write_timeout(30, 0);
 
@@ -240,6 +265,8 @@ int main(int argc, char** argv) {
   register_security_routes(svr, app);
   register_insight_routes(svr, app);
   register_post_routes(svr, app);
+  register_extra_routes(svr, app);
+  if (app.has_ffmpeg) start_processing(app);
 
   svr.set_exception_handler([](const Request& req, Response& res, std::exception_ptr ep) {
     try {

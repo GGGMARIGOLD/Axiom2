@@ -26,13 +26,21 @@ bool can_see(App& app, int64_t me, int64_t owner) {
   return q.step();
 }
 
-json post_list(App& app, const char* where, int64_t me, int64_t arg, bool admin) {
+}  // namespace
+
+// Posts matching `where` (?1 = viewer, ?2 = arg) that the viewer may see, newest first.
+json post_list(App& app, const std::string& where, int64_t me, int64_t arg, bool admin, int limit) {
   std::string sql =
       std::string("SELECT p.id, p.body, p.created_at, u.id, u.username, u.display_name, u.avatar, u.verified, "
                   "(SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id), "
-                  "EXISTS(SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?1) "
+                  "EXISTS(SELECT 1 FROM post_likes l WHERE l.post_id = p.id AND l.user_id = ?1), "
+                  "(SELECT COUNT(*) FROM post_comments c WHERE c.post_id = p.id), "
+                  "(SELECT COUNT(*) FROM reposts r WHERE r.post_id = p.id), "
+                  "EXISTS(SELECT 1 FROM reposts r WHERE r.post_id = p.id AND r.user_id = ?1), "
+                  "(SELECT options FROM post_polls WHERE post_id = p.id), "
+                  "(SELECT option FROM poll_votes WHERE post_id = p.id AND user_id = ?1) "
                   "FROM posts p JOIN users u ON u.id = p.user_id WHERE u.banned = 0 AND ") +
-      kCanSeeAuthor + "AND " + where + " ORDER BY p.id DESC LIMIT 100";
+      kCanSeeAuthor + "AND " + where + " ORDER BY p.id DESC LIMIT " + std::to_string(limit);
   Lock lk(app.db.mu);
   Stmt q(app.db, sql.c_str());
   q.bi(1, me).bi(2, arg);
@@ -41,7 +49,24 @@ json post_list(App& app, const char* where, int64_t me, int64_t arg, bool admin)
     json p{{"id", q.i(0)}, {"body", q.t(1)}, {"created_at", q.i(2)},
            {"author", {{"username", q.t(4)}, {"display_name", q.t(5)}, {"avatar", media_url(q.t(6))}, {"verified", q.t(7)}}},
            {"likes", q.i(8)}, {"liked", q.i(9) != 0}, {"mine", q.i(3) == me},
-           {"can_delete", me && (q.i(3) == me || admin)}, {"images", json::array()}};
+           {"can_delete", me && (q.i(3) == me || admin)}, {"images", json::array()},
+           {"comments", q.i(10)}, {"reposts", q.i(11)}, {"reposted", q.i(12) != 0}, {"poll", nullptr}};
+    if (!q.is_null(13)) {  // poll: counts are shown once you've voted (and always to the author)
+      json opts = json::parse(q.t(13), nullptr, false);
+      int64_t voted = q.is_null(14) ? -1 : q.i(14);
+      bool show = voted >= 0 || q.i(3) == me;
+      json poll{{"options", json::array()}, {"voted", voted}, {"total", 0}, {"show_results", show}};
+      std::vector<int64_t> counts(opts.is_array() ? opts.size() : 0, 0);
+      Stmt v(app.db, "SELECT option, COUNT(*) FROM poll_votes WHERE post_id = ?1 GROUP BY option");
+      v.bi(1, q.i(0));
+      int64_t total = 0;
+      while (v.step())
+        if (v.i(0) >= 0 && v.i(0) < static_cast<int64_t>(counts.size())) { counts[v.i(0)] = v.i(1); total += v.i(1); }
+      for (std::size_t i = 0; i < counts.size(); i++)
+        poll["options"].push_back({{"text", opts[i]}, {"votes", show ? counts[i] : 0}});
+      poll["total"] = total;
+      p["poll"] = poll;
+    }
     Stmt im(app.db, "SELECT file FROM post_images WHERE post_id = ?1 ORDER BY position");
     im.bi(1, q.i(0));
     while (im.step()) p["images"].push_back(media_url(im.t(0)));
@@ -49,8 +74,6 @@ json post_list(App& app, const char* where, int64_t me, int64_t arg, bool admin)
   }
   return arr;
 }
-
-}  // namespace
 
 void register_post_routes(httplib::Server& svr, App& app) {
   svr.Get(R"(/api/users/([A-Za-z0-9_.]{1,24})/posts)", [&](const Request& req, Response& res) {
@@ -65,12 +88,12 @@ void register_post_routes(httplib::Server& svr, App& app) {
       owner = q.i(0);
     }
     if (!can_see(app, me, owner)) return send_json(res, json{{"posts", json::array()}, {"locked", true}});
-    send_json(res, json{{"posts", post_list(app, "p.user_id = ?2", me, owner, u && u->admin())}});
+    send_json(res, json{{"posts", post_list(app, "p.user_id = ?2", me, owner, u && u->admin(), 100)}});
   });
 
   svr.Get(R"(/api/posts/(\d+))", [&](const Request& req, Response& res) {
     auto u = current_user(app, req);
-    auto list = post_list(app, "p.id = ?2", u ? u->id : 0, to_id(req.matches[1]), u && u->admin());
+    auto list = post_list(app, "p.id = ?2", u ? u->id : 0, to_id(req.matches[1]), u && u->admin(), 1);
     if (list.empty()) return send_error(res, 404, "Post not found");
     send_json(res, list[0]);
   });
@@ -99,7 +122,19 @@ void register_post_routes(httplib::Server& svr, App& app) {
       if (!media::strip_image_metadata(f.content, kind, clean)) return send_error(res, 400, "One of the images looks damaged");
       images.push_back({clean, kind});
     }
+    json poll = json::array();
+    if (req.has_file("poll")) {
+      auto in = json::parse(req.get_file_value("poll").content, nullptr, false);
+      if (!in.is_array()) return send_error(res, 400, "Poll options are malformed");
+      for (auto& o : in)
+        if (o.is_string()) {
+          auto t = clean_text(o.get<std::string>(), 60, false);
+          if (!t.empty()) poll.push_back(t);
+        }
+      if (poll.size() == 1 || poll.size() > 4) return send_error(res, 400, "A poll needs 2 to 4 options");
+    }
     if (body.empty() && images.empty()) return send_error(res, 400, "Write something or add an image");
+    if (!poll.empty() && body.empty()) return send_error(res, 400, "Add a question for your poll");
     if (!app.limiter.hit("post:" + std::to_string(u->id), 30, 3600))
       return send_error(res, 429, "You've posted a lot this hour. Try again later.");
 
@@ -120,6 +155,8 @@ void register_post_routes(httplib::Server& svr, App& app) {
       Stmt(app.db, "INSERT INTO posts (user_id, body, created_at) VALUES (?1, ?2, ?3)")
           .bi(1, u->id).bt(2, body).bi(3, now_s()).run();
       id = app.db.last_id();
+      if (!poll.empty())
+        Stmt(app.db, "INSERT INTO post_polls (post_id, options) VALUES (?1, ?2)").bi(1, id).bt(2, poll.dump()).run();
       for (std::size_t i = 0; i < saved.size(); i++)
         Stmt(app.db, "INSERT INTO post_images (post_id, file, position) VALUES (?1, ?2, ?3)")
             .bi(1, id).bt(2, saved[i]).bi(3, static_cast<int64_t>(i)).run();

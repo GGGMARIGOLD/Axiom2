@@ -9,8 +9,10 @@
 namespace axiom {
 
 // A draft is never public; a scheduled video becomes public at its publish time.
+// Videos still being processed (or that failed) are only visible to their owner.
 constexpr const char* kPublished =
-    "(v.status = 'published' OR (v.status = 'scheduled' AND v.publish_at <= CAST(strftime('%s','now') AS INTEGER)))";
+    "(v.processing = 0 AND (v.status = 'published' OR (v.status = 'scheduled' AND v.publish_at <= "
+    "CAST(strftime('%s','now') AS INTEGER))))";
 
 // Private accounts are visible to themselves and accepted followers; blocks hide both ways.
 constexpr const char* kCanSeeAuthor =
@@ -34,7 +36,11 @@ constexpr const char* kNotMuted = "NOT EXISTS(SELECT 1 FROM mutes m WHERE m.mute
   "v.pinned, v.comments_mode, v.status, v.publish_at, v.overlays, v.sound_id, v.sound_name, v.duet_of, "      \
   "v.watch_seconds, v.completions, "                                                                            \
   "EXISTS(SELECT 1 FROM follows f WHERE f.follower_id = ?1 AND f.followee_id = u.id AND f.status = 'pending'), " \
-  "v.duration, u.private "                                                                                      \
+  "v.duration, u.private, "                                                                                     \
+  "(SELECT h.position FROM watch_history h WHERE h.user_id = ?1 AND h.video_id = v.id), "                       \
+  "v.title, v.kind, v.processing, "                                                                            \
+  "(SELECT COUNT(*) FROM reposts r WHERE r.video_id = v.id), "                                                  \
+  "EXISTS(SELECT 1 FROM reposts r WHERE r.video_id = v.id AND r.user_id = ?1) "                                \
   "FROM videos v JOIN users u ON u.id = v.user_id WHERE u.banned = 0 AND "
 
 inline const std::string kVideoSelect = std::string(AXIOM_VIDEO_COLUMNS) + kCanSeeAuthor;
@@ -51,5 +57,7 @@ bool blocked_between(App& app, int64_t a, int64_t b);
 // Notifies @mentioned people, skipping anyone in `skip` (who was already notified about the same thing).
 void notify_mentions(App& app, int64_t actor, const std::string& text, int64_t video_id,
                      const std::vector<int64_t>& skip = {});
+
+json post_list(App& app, const std::string& where, int64_t me, int64_t arg, bool admin, int limit);
 
 }  // namespace axiom

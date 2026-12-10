@@ -60,6 +60,21 @@ def check(name, cond, detail=""):
         print(f"  FAIL {name} {detail}")
 
 
+def wait_ready(client, r, timeout=120):
+    """Uploads are processed in the background; wait until the video is ready."""
+    import time
+    if r.status_code != 201:
+        return r
+    vid = r.json().get("id")
+    end = time.time() + timeout
+    while time.time() < end:
+        v = client.get(f"/api/videos/{vid}")
+        if v.status_code == 200 and v.json().get("processing", 0) != 1:
+            break
+        time.sleep(0.2)
+    return r
+
+
 class Client:
     def __init__(self, base):
         self.base = base
@@ -81,7 +96,8 @@ class Client:
         h = dict(headers or {})
         if csrf:
             h["X-CSRF-Token"] = self.csrf
-        return self.s.post(self.url(p), json=json, headers=h, **kw)
+        r = self.s.post(self.url(p), json=json, headers=h, **kw)
+        return wait_ready(self, r) if p == "/api/videos" else r
 
     def delete(self, p):
         return self.s.delete(self.url(p), headers={"X-CSRF-Token": self.csrf})

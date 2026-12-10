@@ -131,13 +131,14 @@ bool ffmpeg_available() { return run({"ffmpeg", "-version"}, 10); }
 bool transcode(const std::string& in, const std::string& out_mp4, const std::string& out_poster, double poster_at) {
   namespace fs = std::filesystem;
   bool ok = run({"ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", in,
-                 "-map", "0:v:0", "-map", "0:a:0?", "-t", "600", "-threads", "2",
+                 "-map", "0:v:0", "-map", "0:a:0?", "-t", "3600", "-threads", "2",
+                 // Fit inside 1920x1080 (landscape) or 1080x1920 (portrait); keep even dimensions.
                  "-vf",
-                 "scale='min(1080,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease,"
-                 "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                 "scale='if(gt(iw,ih),min(1920,iw),min(1080,iw))':'if(gt(iw,ih),min(1080,ih),min(1920,ih))'"
+                 ":force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
                  "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
                  "-c:a", "aac", "-b:a", "128k", "-map_metadata", "-1", "-movflags", "+faststart", out_mp4},
-                600);
+                4 * 3600);
   std::error_code ec;
   if (!ok || !fs::exists(out_mp4, ec) || fs::file_size(out_mp4, ec) == 0) {
     fs::remove(out_mp4, ec);
@@ -154,7 +155,7 @@ bool poster_frame(const std::string& video, double at, const std::string& out_jp
   char t[32];
   std::snprintf(t, sizeof t, "%.2f", at < 0 ? 0 : at);
   return run({"ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-ss", t, "-i", video,
-              "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", "-map_metadata", "-1", out_jpg},
+              "-frames:v", "1", "-vf", "scale='if(gt(iw,ih),1280,540)':-2", "-q:v", "3", "-map_metadata", "-1", out_jpg},
              60) &&
          fs::exists(out_jpg, ec) && fs::file_size(out_jpg, ec) > 0;
 }

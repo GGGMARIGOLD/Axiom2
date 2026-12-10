@@ -41,6 +41,21 @@ def totp(secret_b32, step=None):
     return "%06d" % ((struct.unpack(">I", mac[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
 
 
+def wait_ready(client, r, timeout=120):
+    """Uploads are processed in the background; wait until the video is ready."""
+    import time
+    if r.status_code != 201:
+        return r
+    vid = r.json().get("id")
+    end = time.time() + timeout
+    while time.time() < end:
+        v = client.get(f"/api/videos/{vid}")
+        if v.status_code == 200 and v.json().get("processing", 0) != 1:
+            break
+        time.sleep(0.2)
+    return r
+
+
 class C:
     def __init__(self, base):
         self.base, self.s, self.csrf = base, requests.Session(), ""
@@ -70,7 +85,7 @@ class C:
         files = {"file": (os.path.basename(path), open(path, "rb"), "video/mp4")}
         for k, v in fields.items():
             files[k] = (None, str(v))
-        return self.post("/api/videos", files=files)
+        return wait_ready(self, self.post("/api/videos", files=files))
 
 
 def last_link(log, kind):
@@ -373,6 +388,140 @@ def main():
     imgurl = posts[0]["images"][1]
     check("delete post", A.delete(f"/api/posts/{pid}").status_code == 200)
     check("its images are removed", requests.get(B + imgurl).status_code == 404)
+
+    print("Shorts vs long videos")
+    import shutil, subprocess, tempfile
+    short_id = A.upload(caption="a quick one", title="ignored for shorts").json()["id"]
+    sv = A.get(f"/api/videos/{short_id}").json()
+    check("clip under 3 minutes is a Short", sv["kind"] == "short" and sv["processing"] == 0, sv)
+    long_id = None
+    if shutil.which("ffmpeg"):
+        tmpd = tempfile.mkdtemp()
+        longf = os.path.join(tmpd, "long.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x180:r=2", "-t", "185",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", longf], check=True)
+        r = A.upload(longf, title="My first long video", caption="Intro\n0:00 Start\n1:30 Middle\n3:00 End", duration="185")
+        check("long upload accepted", r.status_code == 201, r.text)
+        long_id = r.json()["id"]
+        lv = A.get(f"/api/videos/{long_id}").json()
+        check("3 minutes or more is a Video", lv["kind"] == "video" and lv["duration"] >= 180, lv)
+        check("video keeps its title", lv["title"] == "My first long video", lv["title"])
+        vids = requests.get(f"{B}/api/feed?kind=video").json()["videos"]
+        check("video feed has long videos only", vids and all(v["kind"] == "video" for v in vids), [v["kind"] for v in vids])
+        shorts = requests.get(f"{B}/api/feed").json()["videos"]
+        check("shorts feed leaves long videos out", all(v["kind"] == "short" for v in shorts) and long_id not in [v["id"] for v in shorts])
+        shutil.rmtree(tmpd, ignore_errors=True)
+    else:
+        print("  (ffmpeg not installed: long-video checks skipped)")
+    check("a bad feed kind falls back to Shorts", requests.get(f"{B}/api/feed?kind=evil'--").status_code == 200)
+
+    print("Watch history and up next")
+    check("progress needs sign-in", requests.post(f"{B}/api/videos/{short_id}/progress", json={"position": 3}).status_code in (401, 403))
+    check("save progress", Bn.post(f"/api/videos/{short_id}/progress", json={"position": 2.5}).status_code == 200)
+    h = Bn.get("/api/me/history").json()
+    check("history lists watched video", h["videos"] and h["videos"][0]["id"] == short_id and not h["paused"], h)
+    check("resume position comes back", abs(Bn.get(f"/api/videos/{short_id}").json()["position"] - 2.5) < 0.01)
+    Bn.put("/api/me/history/pause", {"paused": True})
+    Bn.post(f"/api/videos/{v1}/progress", json={"position": 1})
+    check("paused history records nothing", [v["id"] for v in Bn.get("/api/me/history").json()["videos"]] == [short_id])
+    Bn.put("/api/me/history/pause", {"paused": False})
+    check("remove one from history", Bn.delete(f"/api/me/history/{short_id}").status_code == 200 and
+          Bn.get("/api/me/history").json()["videos"] == [])
+    Bn.post(f"/api/videos/{short_id}/progress", json={"position": 1})
+    Bn.delete("/api/me/history")
+    check("clear history", Bn.get("/api/me/history").json()["videos"] == [])
+    if long_id:
+        nx = requests.get(f"{B}/api/videos/{long_id}/next")
+        check("up next answers", nx.status_code == 200 and all(v["id"] != long_id for v in nx.json()["videos"]), nx.text[:200])
+        try:
+            from PIL import Image as _I
+            b2 = io.BytesIO(); _I.new("RGB", (1280, 720), (200, 30, 30)).save(b2, "JPEG"); thumb = b2.getvalue()
+            r = A.post(f"/api/videos/{long_id}/thumbnail-image", files={"file": ("t.jpg", thumb, "image/jpeg")})
+            check("custom thumbnail upload", r.status_code == 200 and requests.get(B + r.json()["poster"]).status_code == 200, r.text)
+            check("others can't change your thumbnail",
+                  Bn.post(f"/api/videos/{long_id}/thumbnail-image", files={"file": ("t.jpg", thumb, "image/jpeg")}).status_code == 404)
+        except ImportError:
+            pass
+
+    print("Reposts")
+    check("can't repost your own video", A.post(f"/api/videos/{short_id}/repost").status_code == 400)
+    r = Bn.post(f"/api/videos/{short_id}/repost").json()
+    check("repost a video", r == {"reposted": True}, r)
+    check("repost count shows", requests.get(f"{B}/api/videos/{short_id}").json()["reposts"] == 1)
+    check("repost notifies", any(n["type"] == "repost" for n in A.get("/api/notifications").json()["notifications"]))
+    pr = A.post("/api/posts", files={"body": (None, "Which should I film next?"),
+                                     "poll": (None, json.dumps(["Vlog", "Tutorial", "Q&A"]))})
+    check("post with a poll", pr.status_code == 201, pr.text)
+    poll_pid = pr.json()["id"]
+    check("repost a post", Bn.post(f"/api/posts/{poll_pid}/repost").json() == {"reposted": True})
+    items = requests.get(f"{B}/api/users/{ben}/reposts").json()["items"]
+    check("reposts tab lists both", sorted(i["type"] for i in items) == ["post", "video"], items)
+    A.put("/api/me/privacy", {"private": True, "filter_words": ""})
+    check("reposts of a private account stay hidden from strangers",
+          requests.get(f"{B}/api/users/{ben}/reposts").json()["items"] == [])
+    A.put("/api/me/privacy", {"private": False, "filter_words": ""})
+    check("undo repost", Bn.post(f"/api/videos/{short_id}/repost").json() == {"reposted": False})
+
+    print("Polls")
+    check("poll with 1 option refused", A.post("/api/posts", files={"body": (None, "q"), "poll": (None, '["only"]')}).status_code == 400)
+    check("poll with 5 options refused", A.post("/api/posts", files={"body": (None, "q"), "poll": (None, '["a","b","c","d","e"]')}).status_code == 400)
+    pp = requests.get(f"{B}/api/posts/{poll_pid}").json()
+    check("results hidden before voting", pp["poll"]["show_results"] is False and all(o["votes"] == 0 for o in pp["poll"]["options"]), pp["poll"])
+    r = Bn.post(f"/api/posts/{poll_pid}/vote", json={"option": 1}).json()
+    check("vote counts", r["poll"]["voted"] == 1 and r["poll"]["options"][1]["votes"] == 1 and r["poll"]["total"] == 1, r.get("poll"))
+    r = Bn.post(f"/api/posts/{poll_pid}/vote", json={"option": 2}).json()
+    check("changing your vote moves it", r["poll"]["options"][1]["votes"] == 0 and r["poll"]["options"][2]["votes"] == 1 and r["poll"]["total"] == 1)
+    check("out-of-range option refused", Bn.post(f"/api/posts/{poll_pid}/vote", json={"option": 9}).status_code == 400)
+    check("voting needs sign-in", requests.post(f"{B}/api/posts/{poll_pid}/vote", json={"option": 0}).status_code in (401, 403))
+
+    print("Comments on posts")
+    r = Bn.post(f"/api/posts/{poll_pid}/comments", json={"body": f"Tutorial please @{cat}"})
+    check("comment on a post", r.status_code == 201, r.text)
+    c1 = r.json()["id"]
+    check("post comment notifies the author", any(n["type"] == "post_comment" for n in A.get("/api/notifications").json()["notifications"]))
+    check("mention in a post comment notifies", any(n["type"] == "mention" and "Tutorial" in n["text"] for n in Ca.get("/api/notifications").json()["notifications"]))
+    r = Ca.post(f"/api/posts/{poll_pid}/comments", json={"body": "agreed", "parent_id": c1})
+    check("reply to a post comment", r.status_code == 201)
+    check("reply notifies the commenter", any(n["type"] == "reply" for n in Bn.get("/api/notifications").json()["notifications"]))
+    cs = requests.get(f"{B}/api/posts/{poll_pid}/comments").json()["comments"]
+    check("threaded post comments", len(cs) == 1 and len(cs[0]["replies"]) == 1, cs)
+    check("comment count on the post", requests.get(f"{B}/api/posts/{poll_pid}").json()["comments"] == 2)
+    check("like a post comment", A.post(f"/api/post-comments/{c1}/like").json() == {"liked": True, "likes": 1})
+    check("strangers can't delete a comment", D.delete(f"/api/post-comments/{c1}").status_code == 403)
+    check("post author can remove comments", A.delete(f"/api/post-comments/{c1}").status_code == 200)
+    check("replies go with it", requests.get(f"{B}/api/posts/{poll_pid}/comments").json()["comments"] == [])
+    check("empty comment refused", Bn.post(f"/api/posts/{poll_pid}/comments", json={"body": "   "}).status_code == 400)
+    fp = Bn.get("/api/feed/posts").json()["posts"]
+    check("Following posts feed", any(p["id"] == poll_pid for p in fp), [p["id"] for p in fp])
+
+    print("Stories")
+    try:
+        from PIL import Image as _I2
+        b3 = io.BytesIO(); _I2.new("RGB", (540, 960), (10, 20, 200)).save(b3, "JPEG"); sjpg = b3.getvalue()
+    except ImportError:
+        sjpg = jpg
+    sjpg = sjpg[:2] + b"\xff\xe1" + (len(secret) + 2).to_bytes(2, "big") + secret + sjpg[2:]
+    r = A.post("/api/stories", files={"file": ("s.jpg", sjpg, "image/jpeg")})
+    check("post a photo story", r.status_code == 201, r.text)
+    sid = r.json()["id"]
+    st = Bn.get("/api/stories").json()["users"]
+    ann_s = next((u for u in st if u["username"] == ann), None)
+    check("followers see the story, marked new", ann_s and ann_s["unseen"] and ann_s["items"][0]["id"] == sid, st)
+    check("story image has no GPS", secret not in requests.get(B + ann_s["items"][0]["url"]).content)
+    check("non-followers don't see it", all(u["username"] != ann for u in D.get("/api/stories").json()["users"]))
+    Bn.post(f"/api/stories/{sid}/view")
+    check("viewed story no longer new", not next(u for u in Bn.get("/api/stories").json()["users"] if u["username"] == ann)["unseen"])
+    v = A.get(f"/api/stories/{sid}/viewers").json()["viewers"]
+    check("owner sees who viewed", [x["username"] for x in v] == [ben], v)
+    check("others can't see viewers", Bn.get(f"/api/stories/{sid}/viewers").json()["viewers"] == [])
+    check("others can't delete it", Bn.delete(f"/api/stories/{sid}").status_code == 403)
+    check("SVG story refused", A.post("/api/stories", files={"file": ("x.svg", b"<svg onload=alert(1)>", "image/svg+xml")}).status_code == 415)
+    surl = ann_s["items"][0]["url"]
+    check("delete story", A.delete(f"/api/stories/{sid}").status_code == 200 and requests.get(B + surl).status_code == 404)
+    if shutil.which("ffmpeg"):
+        r = A.post("/api/stories", files={"file": ("s.mp4", open(MP4, "rb"), "video/mp4")})
+        check("video story", r.status_code == 201 and next(u for u in Bn.get("/api/stories").json()["users"] if u["username"] == ann)["items"][0]["media"] == "video", r.text)
+
 
     print("Analytics and announcements")
     an = A.get("/api/me/analytics?days=7").json()

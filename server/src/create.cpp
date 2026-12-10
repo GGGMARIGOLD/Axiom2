@@ -1,8 +1,13 @@
 // Creating videos: upload (with drafts, scheduling, text overlays, sounds, duets, thumbnails),
 // publishing, sound pages, and link-preview pages for sharing.
 #include <cmath>
+#include <condition_variable>
+#include <deque>
+#include <map>
+#include <thread>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 
 #include "app.hpp"
 #include "crypto.hpp"
@@ -40,9 +45,6 @@ bool clean_overlays(const std::string& raw, json& out, std::string& err) {
   return true;
 }
 
-std::string field(const Request& req, const char* name) {
-  return req.has_file(name) ? req.get_file_value(name).content : "";
-}
 
 std::string html_escape(const std::string& s) {
   std::string o;
@@ -85,137 +87,219 @@ void share_page(Response& res, const std::string& title, const std::string& desc
 
 }  // namespace
 
+// ---------- background processing ----------
+namespace {
+std::mutex g_qmu;
+std::condition_variable g_qcv;
+std::deque<std::pair<int64_t, double>> g_jobs;  // video id, thumbnail time
+
+void process_video(App& app, int64_t id, double thumb_at) {
+  std::string file, duet_file, sound_file, status, caption;
+  int64_t owner = 0;
+  {
+    Lock lk(app.db.mu);
+    Stmt q(app.db,
+           "SELECT v.file, v.user_id, v.status, v.caption, (SELECT file FROM videos d WHERE d.id = v.duet_of), "
+           "(SELECT file FROM videos s WHERE s.id = v.sound_id) FROM videos v WHERE v.id = ?1 AND v.processing = 1");
+    q.bi(1, id);
+    if (!q.step()) return;
+    file = q.t(0); owner = q.i(1); status = q.t(2); caption = q.t(3); duet_file = q.t(4); sound_file = q.t(5);
+  }
+  auto token = file.substr(0, file.rfind('.'));
+  auto tmp = fs::path(app.cfg.tmp_dir()) / (token + ".upload");
+  auto step = fs::path(app.cfg.tmp_dir()) / (token + ".step.mp4");
+  auto media_dir = fs::path(app.cfg.media_dir());
+  auto mp4 = media_dir / file, jpg = media_dir / (token + ".jpg");
+  std::error_code ec;
+  auto finish = [&](bool ok) {
+    fs::remove(tmp, ec);
+    fs::remove(step, ec);
+    double len = ok ? media::duration(mp4.string()) : 0;
+    Lock lk(app.db.mu);
+    if (!ok) {
+      fs::remove(mp4, ec);
+      fs::remove(jpg, ec);
+      Stmt(app.db, "UPDATE videos SET processing = 2 WHERE id = ?1").bi(1, id).run();
+      return;
+    }
+    Stmt(app.db, "UPDATE videos SET processing = 0, poster = ?1, duration = ?2, kind = ?3, mime = 'video/mp4' WHERE id = ?4")
+        .bt(1, fs::exists(jpg, ec) ? token + ".jpg" : "").bt(2, std::to_string(len))
+        .bt(3, len >= 180 ? "video" : "short").bi(4, id).run();
+  };
+  if (!fs::exists(tmp, ec)) return finish(false);
+  std::string source = tmp.string();
+  if (!duet_file.empty()) {
+    if (!media::duet((media_dir / duet_file).string(), tmp.string(), step.string())) return finish(false);
+    source = step.string();
+  }
+  if (!media::transcode(source, mp4.string(), jpg.string(), thumb_at)) return finish(false);
+  if (!sound_file.empty()) {
+    auto with_sound = fs::path(app.cfg.tmp_dir()) / (token + ".sound.mp4");
+    if (!media::replace_audio(mp4.string(), (media_dir / sound_file).string(), with_sound.string())) return finish(false);
+    fs::rename(with_sound, mp4, ec);
+  }
+  finish(true);
+  if (status == "published") notify_mentions(app, owner, caption, id);
+}
+}  // namespace
+
+void enqueue_processing(App& app, int64_t video_id, double thumb_at) {
+  (void)app;
+  {
+    std::lock_guard<std::mutex> lk(g_qmu);
+    g_jobs.push_back({video_id, thumb_at});
+  }
+  g_qcv.notify_one();
+}
+
+// Two workers: at most two videos are converted at once, the rest wait their turn.
+void start_processing(App& app) {
+  for (int i = 0; i < 2; i++)
+    std::thread([&app]() {
+      for (;;) {
+        std::pair<int64_t, double> job;
+        {
+          std::unique_lock<std::mutex> lk(g_qmu);
+          g_qcv.wait(lk, [] { return !g_jobs.empty(); });
+          job = g_jobs.front();
+          g_jobs.pop_front();
+        }
+        try {
+          process_video(app, job.first, job.second);
+        } catch (const std::exception& e) {
+          std::cerr << "[processing] video " << job.first << ": " << e.what() << std::endl;
+        }
+      }
+    }).detach();
+  // Anything left half-done when the server stopped gets another go.
+  std::vector<int64_t> pending;
+  {
+    Lock lk(app.db.mu);
+    Stmt q(app.db, "SELECT id FROM videos WHERE processing = 1");
+    while (q.step()) pending.push_back(q.i(0));
+  }
+  for (auto id : pending) enqueue_processing(app, id, 0.5);
+}
+
 void register_create_routes(httplib::Server& svr, App& app) {
-  svr.Post("/api/videos", [&](const Request& req, Response& res) {
+  // Uploads stream straight to disk (up to max_upload_mb, 2 GB by default), so long videos never sit in memory.
+  // With ffmpeg, the video is processed in the background and appears once it's ready.
+  svr.Post("/api/videos", [&](const Request& req, Response& res, const httplib::ContentReader& reader) {
     auto u = require_user(app, req, res);
     if (!u) return;
-    if (!req.is_multipart_form_data() || !req.has_file("file")) return send_error(res, 400, "Attach a video file");
-    auto file = req.get_file_value("file");
-    if (file.content.empty()) return send_error(res, 400, "The file is empty");
-    if (file.content.size() > app.cfg.max_upload_mb * 1024 * 1024)
-      return send_error(res, 413, "Video is too large (max " + std::to_string(app.cfg.max_upload_mb) + " MB)");
-    auto kind = media::sniff_video(file.content);
-    if (kind.empty()) return send_error(res, 415, "That file isn't a supported video. Use MP4, MOV, M4V, WebM or MKV.");
+    if (!req.is_multipart_form_data()) return send_error(res, 400, "Attach a video file");
+    if (app.limiter.blocked("upload:" + std::to_string(u->id), 20, 3600))
+      return send_error(res, 429, "Upload limit reached (20 per hour)");
+    auto token = crypto::random_token(18);
+    auto tmp = fs::path(app.cfg.tmp_dir()) / (token + ".upload");
+    std::ofstream out;
+    std::map<std::string, std::string> fields;
+    std::string cur, head;
+    bool in_file = false, too_big = false, bad = false;
+    std::size_t written = 0, max = app.cfg.max_upload_mb * 1024 * 1024;
+    bool ok = reader(
+        [&](const httplib::MultipartFormData& f) {
+          cur = f.name;
+          in_file = f.name == "file";
+          if (in_file) {
+            if (out.is_open()) { bad = true; return false; }
+            out.open(tmp, std::ios::binary);
+            return static_cast<bool>(out);
+          }
+          if (fields.size() > 20) { bad = true; return false; }
+          fields[cur];
+          return true;
+        },
+        [&](const char* d, std::size_t n) {
+          if (in_file) {
+            written += n;
+            if (written > max) { too_big = true; return false; }
+            if (head.size() < 64) head.append(d, std::min(n, 64 - head.size()));
+            out.write(d, static_cast<std::streamsize>(n));
+            return static_cast<bool>(out);
+          }
+          auto& f = fields[cur];
+          if (f.size() + n > 16384) { bad = true; return false; }
+          f.append(d, n);
+          return true;
+        });
+    out.close();
+    std::error_code ec;
+    auto fail = [&](int code, const std::string& msg) { fs::remove(tmp, ec); send_error(res, code, msg); };
+    if (too_big) return fail(413, "Video is too large (max " + std::to_string(app.cfg.max_upload_mb) + " MB)");
+    if (!ok || bad) return fail(400, "The upload was interrupted. Try again.");
+    if (!written) return fail(400, "Attach a video file");
+    auto container = media::sniff_video(head);
+    if (container.empty()) return fail(415, "That file isn't a supported video. Use MP4, MOV, M4V, WebM or MKV.");
+    auto field = [&](const char* k) { auto it = fields.find(k); return it == fields.end() ? std::string() : it->second; };
 
     // ---- options ----
-    auto caption = clean_text(field(req, "caption"), 300, true);
-    auto comments_mode = field(req, "comments_mode");
+    auto title = clean_text(field("title"), 100, false);
+    auto caption = clean_text(field("caption"), 5000, true);
+    auto comments_mode = field("comments_mode");
     if (comments_mode != "followers" && comments_mode != "off") comments_mode = "everyone";
-    auto status = field(req, "status");
-    int64_t publish_at = to_id(field(req, "publish_at"));
+    auto status = field("status");
+    int64_t publish_at = to_id(field("publish_at"));
     if (status == "scheduled") {
-      if (publish_at <= now_s() + 60) return send_error(res, 400, "Pick a time at least a few minutes from now");
-      if (publish_at > now_s() + 60 * 86400) return send_error(res, 400, "You can schedule up to 60 days ahead");
+      if (publish_at <= now_s() + 60) return fail(400, "Pick a time at least a few minutes from now");
+      if (publish_at > now_s() + 60 * 86400) return fail(400, "You can schedule up to 60 days ahead");
     } else if (status != "draft") {
       status = "published";
       publish_at = 0;
     }
     json overlays;
     std::string err;
-    if (!clean_overlays(field(req, "overlays"), overlays, err)) return send_error(res, 400, err);
-    double thumb_at = 0.5;
-    try { if (req.has_file("thumb_at")) thumb_at = std::stod(field(req, "thumb_at")); } catch (...) {}
+    if (!clean_overlays(field("overlays"), overlays, err)) return fail(400, err);
+    double thumb_at = 0.5, hint = 0;
+    try { if (!field("thumb_at").empty()) thumb_at = std::stod(field("thumb_at")); } catch (...) {}
+    try { if (!field("duration").empty()) hint = std::stod(field("duration")); } catch (...) {}
     if (!std::isfinite(thumb_at) || thumb_at < 0) thumb_at = 0.5;
+    if (!std::isfinite(hint) || hint < 0) hint = 0;
 
-    // Sound and duet sources must be videos the uploader is allowed to see.
-    int64_t sound_id = to_id(field(req, "sound_id")), duet_of = to_id(field(req, "duet_of"));
-    std::string sound_file, sound_name, duet_file;
-    if ((sound_id || duet_of) && !app.has_ffmpeg)
-      return send_error(res, 400, "Sounds and duets need ffmpeg on the server (run: make deps)");
+    int64_t sound_id = to_id(field("sound_id")), duet_of = to_id(field("duet_of"));
+    std::string sound_name;
+    if ((sound_id || duet_of) && !app.has_ffmpeg) return fail(400, "Sounds and duets need ffmpeg on the server (run: make deps)");
     if (sound_id) {
-      if (!visible_video_owner(app, u->id, sound_id)) return send_error(res, 404, "That sound isn't available");
+      if (!visible_video_owner(app, u->id, sound_id)) return fail(404, "That sound isn't available");
       Lock lk(app.db.mu);
-      Stmt q(app.db,
-             "SELECT v.file, COALESCE(v.sound_id, v.id), v.sound_name, u.username FROM videos v "
-             "JOIN users u ON u.id = v.user_id WHERE v.id = ?1");
+      Stmt q(app.db, "SELECT COALESCE(v.sound_id, v.id), v.sound_name, u.username FROM videos v JOIN users u ON u.id = v.user_id WHERE v.id = ?1");
       q.bi(1, sound_id);
       q.step();
-      sound_file = q.t(0);
-      sound_id = q.i(1);  // always point at the original sound
-      sound_name = q.t(2).empty() ? "Original sound · @" + q.t(3) : q.t(2);
+      sound_id = q.i(0);  // always point at the original sound
+      sound_name = q.t(1).empty() ? "Original sound · @" + q.t(2) : q.t(1);
     }
-    if (duet_of) {
-      if (!visible_video_owner(app, u->id, duet_of)) return send_error(res, 404, "That video isn't available");
-      Lock lk(app.db.mu);
-      Stmt q(app.db, "SELECT file FROM videos WHERE id = ?1");
-      q.bi(1, duet_of);
-      q.step();
-      duet_file = q.t(0);
-    }
-    if (!app.limiter.hit("upload:" + std::to_string(u->id), 20, 3600))
-      return send_error(res, 429, "Upload limit reached (20 per hour)");
+    if (duet_of && !visible_video_owner(app, u->id, duet_of)) return fail(404, "That video isn't available");
+    app.limiter.hit("upload:" + std::to_string(u->id), 20, 3600);
 
-    auto id = crypto::random_token(18);
-    std::string name, poster, mime;
-    double length = 0;
-    std::error_code ec;
+    std::string name, mime = "video/mp4";
     if (app.has_ffmpeg) {
-      if (app.transcoding.fetch_add(1) >= 2) {
-        app.transcoding--;
-        return send_error(res, 503, "The server is busy processing other videos. Try again in a minute.");
-      }
-      struct Done { std::atomic<int>& n; ~Done() { n--; } } done{app.transcoding};
-      auto tmp = fs::path(app.cfg.tmp_dir()) / (id + ".upload");
-      auto tmp2 = fs::path(app.cfg.tmp_dir()) / (id + ".step.mp4");
-      {
-        std::ofstream out(tmp, std::ios::binary);
-        out.write(file.content.data(), static_cast<std::streamsize>(file.content.size()));
-      }
-      auto media_dir = fs::path(app.cfg.media_dir());
-      auto mp4 = media_dir / (id + ".mp4"), jpg = media_dir / (id + ".jpg");
-      std::string source = tmp.string();
-      if (!duet_file.empty()) {
-        if (!media::duet((media_dir / duet_file).string(), tmp.string(), tmp2.string())) {
-          fs::remove(tmp, ec);
-          return send_error(res, 422, "We couldn't make the duet. Try a different video.");
-        }
-        source = tmp2.string();
-      }
-      bool ok = media::transcode(source, mp4.string(), jpg.string(), thumb_at);
-      fs::remove(tmp, ec);
-      fs::remove(tmp2, ec);
-      if (!ok) return send_error(res, 422, "We couldn't process that video. Try exporting it as MP4 and upload again.");
-      if (!sound_file.empty()) {
-        auto with_sound = fs::path(app.cfg.tmp_dir()) / (id + ".sound.mp4");
-        if (!media::replace_audio(mp4.string(), (media_dir / sound_file).string(), with_sound.string())) {
-          fs::remove(mp4, ec);
-          fs::remove(jpg, ec);
-          return send_error(res, 422, "That sound couldn't be added (the original may have no audio)");
-        }
-        fs::rename(with_sound, mp4, ec);
-      }
-      name = id + ".mp4";
-      mime = "video/mp4";
-      if (fs::exists(jpg, ec)) poster = id + ".jpg";
-      length = media::duration(mp4.string());
-    } else {
-      name = id + (kind == "mp4" ? ".mp4" : ".webm");
-      mime = kind == "mp4" ? "video/mp4" : "video/webm";
-      std::ofstream out(fs::path(app.cfg.media_dir()) / name, std::ios::binary);
-      out.write(file.content.data(), static_cast<std::streamsize>(file.content.size()));
-      if (!out) return send_error(res, 500, "Could not save the file");
+      name = token + ".mp4";
+    } else {  // no ffmpeg: keep the file as it is
+      name = token + (container == "mp4" ? ".mp4" : ".webm");
+      mime = container == "mp4" ? "video/mp4" : "video/webm";
+      fs::rename(tmp, fs::path(app.cfg.media_dir()) / name, ec);
+      if (ec) return fail(500, "Could not save the file");
     }
+    std::string kind = hint >= 180 ? "video" : "short";
     int64_t new_id;
-    try {
+    {
       Lock lk(app.db.mu);
       Stmt ins(app.db,
                "INSERT INTO videos (user_id, file, mime, caption, poster, created_at, status, publish_at, comments_mode, "
-               "overlays, sound_id, sound_name, duet_of, duration) "
-               "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)");
-      ins.bi(1, u->id).bt(2, name).bt(3, mime).bt(4, caption).bt(5, poster)
-          .bi(6, status == "scheduled" ? publish_at : now_s()).bt(7, status).bi(8, publish_at).bt(9, comments_mode)
-          .bt(10, overlays.dump()).bt(12, sound_name).bt(14, std::to_string(length));
-      if (sound_id) ins.bi(11, sound_id); else ins.bnull(11);
-      if (duet_of) ins.bi(13, duet_of); else ins.bnull(13);
+               "overlays, sound_id, sound_name, duet_of, duration, title, kind, processing) "
+               "VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)");
+      ins.bi(1, u->id).bt(2, name).bt(3, mime).bt(4, caption)
+          .bi(5, status == "scheduled" ? publish_at : now_s()).bt(6, status).bi(7, publish_at).bt(8, comments_mode)
+          .bt(9, overlays.dump()).bt(11, sound_name).bt(13, std::to_string(hint)).bt(14, title).bt(15, kind)
+          .bi(16, app.has_ffmpeg ? 1 : 0);
+      if (sound_id) ins.bi(10, sound_id); else ins.bnull(10);
+      if (duet_of) ins.bi(12, duet_of); else ins.bnull(12);
       ins.run();
       new_id = app.db.last_id();
-    } catch (...) {
-      remove_media(app, name);
-      remove_media(app, poster);
-      throw;
     }
-    if (status == "published") notify_mentions(app, u->id, caption, new_id);
-    send_json(res, json{{"id", new_id}, {"status", status}}, 201);
+    if (app.has_ffmpeg) enqueue_processing(app, new_id, thumb_at);
+    else if (status == "published") notify_mentions(app, u->id, caption, new_id);
+    send_json(res, json{{"id", new_id}, {"status", status}, {"processing", app.has_ffmpeg}}, 201);
   });
 
   // Draft -> published / scheduled, or back to draft.

@@ -26,7 +26,7 @@ struct Config {
   std::string web_dir = "web";
   bool secure_cookies = false;   // set true in production (HTTPS)
   bool trust_proxy = false;      // honour X-Forwarded-For / X-Forwarded-Host
-  std::size_t max_upload_mb = 100;
+  std::size_t max_upload_mb = 2048;  // long videos; streamed to disk, never held in memory
   int session_days = 14;
   // This account is always an admin: it can't be demoted, suspended or deleted,
   // and the username can only be registered with the setup code printed at startup.
@@ -125,6 +125,9 @@ int64_t unread_messages(App& app, int64_t user);
 void register_security_routes(httplib::Server& svr, App& app);
 void register_insight_routes(httplib::Server& svr, App& app);
 void register_post_routes(httplib::Server& svr, App& app);
+void enqueue_processing(App& app, int64_t video_id, double thumb_at);
+void start_processing(App& app);  // background video workers
+void register_extra_routes(httplib::Server& svr, App& app);  // watch history, reposts, stories, post comments & polls
 void send_email(App& app, const std::string& to, const std::string& subject, const std::string& body);
 void send_verification_email(App& app, const Request& req, int64_t user);
 // The site's public address, for links in emails and previews.
