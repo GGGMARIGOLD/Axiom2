@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y g++ cmake libssl-dev libsqlite3-dev libcurl4-openssl-dev ffmpeg
+
+      - name: Build server
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+
+      - name: Start server
+        run: |
+          mkdir -p /tmp/axiom-data
+          ./build/axiom-server --port 8080 --data /tmp/axiom-data --web web > /tmp/axiom.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/api/auth/me && break; sleep 1; done
+
+      - name: Run API and security tests
+        run: |
+          pip install requests
+          python3 tests/test_api.py --base http://127.0.0.1:8080 --bin build/axiom-server --data /tmp/axiom-data --log /tmp/axiom.log
+
+      - name: Run feature tests
+        run: |
+          mkdir -p /tmp/axiom-data2
+          ./build/axiom-server --port 8098 --data /tmp/axiom-data2 --web web > /tmp/axiom2.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8098/api/auth/me && break; sleep 1; done
+          python3 tests/test_features.py --base http://127.0.0.1:8098 --log /tmp/axiom2.log
+
+      - name: Check JavaScript syntax
+        run: for f in web/js/*.js; do node --check "$f"; done
+
+      - name: Server log
+        if: always()
+        run: cat /tmp/axiom.log
+
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t axiom:ci .

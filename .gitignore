@@ -1,0 +1,10 @@
+/build/
+/data/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+.vscode/
+.idea/
+__pycache__/
+.env
