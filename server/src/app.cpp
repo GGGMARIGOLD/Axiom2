@@ -306,14 +306,14 @@ void clear_session_cookie(App& app, Response& res) {
 static json me_json(App& app, int64_t user_id) {
   Lock lk(app.db.mu);
   Stmt q(app.db,
-         "SELECT u.id, u.username, u.display_name, u.bio, u.role, u.avatar, u.verified, u.email_verified, u.private "
+         "SELECT u.id, u.username, u.display_name, u.bio, u.role, u.avatar, u.verified, u.email_verified, u.private, u.presence_mode "
          "FROM users u WHERE u.id = ?1");
   q.bi(1, user_id);
   if (!q.step()) return json{{"user", nullptr}};
   json j{{"user", {{"id", q.i(0)}, {"username", q.t(1)}, {"display_name", q.t(2)},
                    {"bio", q.t(3)}, {"role", q.t(4)}, {"owner", q.t(1) == app.cfg.owner},
                    {"avatar", media_url(q.t(5))}, {"verified", q.t(6)}, {"email_verified", q.i(7) != 0},
-                   {"private", q.i(8) != 0}}}};
+                   {"private", q.i(8) != 0}, {"presence_mode", q.t(9)}}}};
   Stmt n(app.db, "SELECT COUNT(*) FROM notifications WHERE user_id = ?1 AND seen = 0");
   n.bi(1, user_id);
   n.step();
@@ -447,6 +447,7 @@ void register_auth_routes(httplib::Server& svr, App& app) {
     {
       Lock lk(app.db.mu);
       Stmt(app.db, "DELETE FROM sessions WHERE token_hash = ?1").bt(1, u->token_hash).run();
+      Stmt(app.db, "UPDATE users SET presence_at = 0 WHERE id = ?1").bi(1, u->id).run();  // signed out = offline
     }
     clear_session_cookie(app, res);
     send_json(res, json{{"ok", true}});

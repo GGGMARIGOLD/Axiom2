@@ -62,6 +62,7 @@ A video website for desktop browsers that does both: long videos with a YouTube-
   - **Comments** on posts, with replies, comment likes and @mentions.
 - **Reposts:** repost videos and posts to a Reposts tab on your channel. People who can't see the original still can't see it through a repost.
 - **Stories:** photo or video (up to 60 s) stories that disappear after 24 hours. Followers see a blue ring until they've watched; you can see who viewed yours.
+- **Status dot:** like Discord, channel photos show a green dot when someone is online, a yellow moon when they're idle (5 minutes without using the mouse or keyboard, unless a video is playing) and a grey ring when they're offline. Click your own dot to pick Online, Idle or Appear offline. Private accounts only show it to approved followers.
 - **Channel tabs:** Videos, Shorts, Posts, Playlists, Reposts, plus Liked and Saved on your own channel.
 - **Verification:** a **blue** checkmark means a verified personal account, and a **gold** checkmark means a verified business account. Users request one, and admins approve it.
 
@@ -158,7 +159,7 @@ docker compose logs axiom    # shows the owner setup code for @marigold
 ## Tests
 
 ```bash
-make test     # starts throwaway servers and runs all 288 checks
+make test     # starts throwaway servers and runs all 299 checks
 ```
 
 GitHub Actions runs the build, these tests and a Docker build on every push and pull request.
@@ -203,6 +204,7 @@ All endpoints are under `/api` and speak JSON. Anything that changes data needs 
   - `POST /videos` (multipart: `title`, `caption`, `duration`, `status`, `publish_at`, `overlays`, `comments_mode`, `thumb_at`, `sound_id`, `duet_of`, then `file`). Returns `processing: true` while it converts; poll `GET /videos/:id` until `processing` is `0` (`2` means it failed)
   - `POST /videos/:id/like`, `/save`, `/view`, `/watch`, `/report`, `/publish`, `/thumbnail`, `/thumbnail-image`, `/repost`, `/progress`
   - `GET /videos/:id/next` (Up next)
+- **Presence:** `POST /me/heartbeat` (`idle`, `offline`), `PUT /me/presence` (`mode`: `auto`, `idle`, `invisible`); profiles include `presence`
 - **History:** `GET`/`DELETE /me/history`, `DELETE /me/history/:id`, `PUT /me/history/pause`
 - **Stories:** `GET`/`POST /stories`, `POST /stories/:id/view`, `GET /stories/:id/viewers`, `DELETE /stories/:id`
   - `GET /sounds/:id`

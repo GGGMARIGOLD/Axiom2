@@ -82,6 +82,10 @@ void migrate(Db& db) {
   ensure_column(db, "videos", "kind", "TEXT NOT NULL DEFAULT 'short' CHECK (kind IN ('short', 'video'))");
   ensure_column(db, "videos", "processing", "INTEGER NOT NULL DEFAULT 0");  // 0 ready, 1 processing, 2 failed
   ensure_column(db, "users", "history_paused", "INTEGER NOT NULL DEFAULT 0");
+  // Presence: last heartbeat, whether the tab reported idle, and the status the person picked.
+  ensure_column(db, "users", "presence_at", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "users", "presence_idle", "INTEGER NOT NULL DEFAULT 0");
+  ensure_column(db, "users", "presence_mode", "TEXT NOT NULL DEFAULT 'auto'");
   db.exec("UPDATE videos SET kind = 'video' WHERE duration >= 180 AND kind = 'short'");
   db.exec("CREATE INDEX IF NOT EXISTS idx_videos_kind ON videos(kind, id)");
 

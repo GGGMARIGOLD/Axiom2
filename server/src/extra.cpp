@@ -50,9 +50,47 @@ void delete_expired_stories(App& app) {
   for (auto& f : files) remove_media(app, f);
 }
 
+constexpr int64_t kPresenceTimeout = 120;  // no heartbeat for 2 minutes = offline
+
 }  // namespace
 
+std::string presence_of(App& app, int64_t user_id) {
+  Lock lk(app.db.mu);
+  Stmt q(app.db, "SELECT presence_at, presence_idle, presence_mode FROM users WHERE id = ?1");
+  q.bi(1, user_id);
+  if (!q.step()) return "offline";
+  auto mode = q.t(2);
+  if (mode == "invisible" || now_s() - q.i(0) > kPresenceTimeout) return "offline";
+  return mode == "idle" || q.i(1) ? "idle" : "online";
+}
+
 void register_extra_routes(httplib::Server& svr, App& app) {
+  // ---------- presence (online / idle / offline) ----------
+  svr.Post("/api/me/heartbeat", [&](const Request& req, Response& res) {
+    auto u = require_user(app, req, res);
+    if (!u) return;
+    json b;
+    if (!parse_body(req, res, b)) return;
+    if (!app.limiter.hit("heartbeat:" + std::to_string(u->id), 30, 60)) return send_json(res, json{{"ok", true}});
+    bool off = b.value("offline", false);
+    Lock lk(app.db.mu);
+    Stmt(app.db, "UPDATE users SET presence_at = ?1, presence_idle = ?2 WHERE id = ?3")
+        .bi(1, off ? 0 : now_s()).bi(2, b.value("idle", false) ? 1 : 0).bi(3, u->id).run();
+    send_json(res, json{{"ok", true}});
+  });
+
+  svr.Put("/api/me/presence", [&](const Request& req, Response& res) {
+    auto u = require_user(app, req, res);
+    if (!u) return;
+    json b;
+    if (!parse_body(req, res, b)) return;
+    auto mode = str_field(b, "mode");
+    if (mode != "auto" && mode != "idle" && mode != "invisible") return send_error(res, 400, "Pick Online, Idle or Appear offline");
+    Lock lk(app.db.mu);
+    Stmt(app.db, "UPDATE users SET presence_mode = ?1 WHERE id = ?2").bt(1, mode).bi(2, u->id).run();
+    send_json(res, json{{"mode", mode}});
+  });
+
   // Expired stories are cleaned up every 10 minutes.
   std::thread([&app]() {
     for (;;) {

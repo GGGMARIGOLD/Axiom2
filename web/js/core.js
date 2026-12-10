@@ -100,7 +100,50 @@ window.AX = window.AX || {};
       AX.me = d.user; AX.csrf = d.csrf || ''; AX.unread = d.unread || 0; AX.msgs = d.messages || 0;
     } catch { AX.me = null; }
     renderChrome();
+    startPresence();
   }
+
+  // ---------- presence: online / idle / offline, like Discord ----------
+  // Each signed-in tab sends a heartbeat. You count as idle after 5 minutes without touching the
+  // mouse or keyboard (unless a video is playing). No heartbeat for 2 minutes means offline.
+  const IDLE_AFTER = 5 * 60000;
+  let lastInput = Date.now(), beatTimer = null, sentIdle = null;
+  const PRESENCE = { online: 'Online', idle: 'Idle', offline: 'Offline' };
+  const isIdle = () => Date.now() - lastInput > IDLE_AFTER && ![...document.querySelectorAll('video')].some((v) => !v.paused);
+  function myPresence() {
+    const m = AX.me && AX.me.presence_mode;
+    return m === 'invisible' ? 'offline' : m === 'idle' || sentIdle ? 'idle' : 'online';
+  }
+  function paintMyDot() {
+    const d = $('#myDot');
+    if (!d || !AX.me) return;
+    const p = myPresence();
+    d.className = 'pdot ' + p;
+    d.title = AX.me.presence_mode === 'invisible' ? 'Appearing offline' : PRESENCE[p];
+  }
+  function beat() {
+    if (!AX.me) return;
+    sentIdle = isIdle();
+    api('/api/me/heartbeat', { method: 'POST', body: { idle: sentIdle } }).catch(() => {});
+    paintMyDot();
+  }
+  function startPresence() {
+    clearInterval(beatTimer);
+    if (!AX.me) return;
+    beat();
+    let n = 0;
+    beatTimer = setInterval(() => { n += 1; if (isIdle() !== sentIdle || n % 4 === 0) beat(); }, 15000); // state change, or every minute
+  }
+  ['pointermove', 'pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) => addEventListener(ev, () => {
+    lastInput = Date.now();
+    if (sentIdle && AX.me) beat(); // back from idle right away
+  }, { passive: true, capture: true }));
+  AX.setPresence = async (mode) => {
+    await api('/api/me/presence', { method: 'PUT', body: { mode } });
+    AX.me.presence_mode = mode;
+    beat();
+  };
+  AX.presenceLabel = PRESENCE;
 
   async function refreshCounts() {
     if (!AX.me || document.hidden) return;
@@ -138,7 +181,7 @@ window.AX = window.AX || {};
       ? `<a class="btn grad" href="#/upload">${I.upload} Upload</a>
         <a class="icon-btn bell" href="#/messages" aria-label="Messages" title="Messages">${I.send}<span class="badge-n" data-badge="msgs" hidden></span></a>
         <a class="icon-btn bell" href="#/inbox" aria-label="Inbox" title="Inbox">${I.bell}<span class="badge-n" data-badge="inbox" hidden></span></a>
-        <a class="me-chip" href="#/@${esc(me.username)}" title="Your Channel">${avatar(me.display_name, 'sm', me.avatar)}<b>${esc(me.display_name)}</b>${check(me.verified)}</a>
+        <a class="me-chip" href="#/@${esc(me.username)}" title="Your Channel"><span class="av-wrap">${avatar(me.display_name, 'sm', me.avatar)}<span class="pdot" id="myDot"></span></span><b>${esc(me.display_name)}</b>${check(me.verified)}</a>
         <a class="icon-btn" href="#/settings" aria-label="Settings" title="Settings">${I.gear}</a>`
       : '<button class="btn ghost" data-auth="signup">Sign up</button><button class="btn grad" data-auth="login">Sign in</button>';
     $('#sideCta').hidden = !!me;

@@ -566,6 +566,13 @@ void register_api_routes(httplib::Server& svr, App& app) {
               {"avatar", media_url(q.t(10))}, {"banner", media_url(q.t(11))}, {"website", q.t(12)},
               {"location", q.t(13)}, {"accent", q.t(14)}, {"verified", q.t(15)}, {"private", priv},
               {"locked", locked}, {"muted", q.i(20) != 0}, {"follows_you", q.i(21) != 0}};
+    // Presence is shown to anyone who can see the channel (not to strangers of a private account).
+    if (!locked) user["presence"] = presence_of(app, uid);
+    if (is_me) {
+      Stmt pm(app.db, "SELECT presence_mode FROM users WHERE id = ?1");
+      pm.bi(1, uid);
+      if (pm.step()) user["presence_mode"] = pm.t(0);
+    }
     if (locked) {
       user["videos"] = json::array();
     } else {

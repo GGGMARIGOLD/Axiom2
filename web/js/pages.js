@@ -42,6 +42,31 @@
   };
 
   // ---------- Channel ----------
+  // Discord-style status dot on the channel photo. On your own channel it's a button to change it.
+  function presenceDot(u) {
+    if (!u.presence) return '';
+    const mode = u.is_me ? (AX.me && AX.me.presence_mode) || u.presence_mode : '';
+    const p = u.is_me ? (mode === 'invisible' ? 'offline' : mode === 'idle' ? 'idle' : 'online') : u.presence;
+    const label = mode === 'invisible' ? 'Appearing offline' : AX.presenceLabel[p];
+    return u.is_me
+      ? `<button class="pdot ${p}" id="statusBtn" title="${label}. Click to change." aria-label="Your status: ${label}. Change status"></button>`
+      : `<span class="pdot ${p}" title="${label}" role="img" aria-label="${label}"></span>`;
+  }
+  function statusMenu(u) {
+    const cur = AX.me.presence_mode || 'auto';
+    const opt = (mode, cls, name, sub) => `<button class="status-opt ${cur === mode ? 'on' : ''}" data-mode="${mode}"><span class="pdot ${cls}"></span><span><b>${name}</b><small>${sub}</small></span></button>`;
+    openModal(`<h2>Set your status</h2><p class="sub">Shown as a dot on your channel photo to anyone who can see your channel.</p>
+      <div class="status-list">
+        ${opt('auto', 'online', 'Online', 'Goes to Idle by itself after 5 minutes away')}
+        ${opt('idle', 'idle', 'Idle', 'Show as away even while you\'re here')}
+        ${opt('invisible', 'offline', 'Appear offline', 'Use Axiom as normal, but everyone sees you as offline')}</div>`);
+    $$('[data-mode]').forEach((b) => {
+      b.onclick = async () => {
+        try { await AX.setPresence(b.dataset.mode); closeModal(); toast(`Status: ${b.querySelector('b').textContent}`); AX.route(); } catch (err) { fail(err); }
+      };
+    });
+    void u;
+  }
   AX.viewProfile = async (view, username, tab = 'videos') => {
     view.innerHTML = '<div class="empty"><p>Loading…</p></div>';
     let u;
@@ -67,7 +92,7 @@
     const tabs = [['videos', 'Videos'], ['shorts', 'Shorts'], ['posts', 'Posts'], ['playlists', 'Playlists'], ['reposts', 'Reposts']].concat(u.is_me ? [['liked', 'Liked'], ['saved', 'Saved']] : []);
     view.innerHTML = `<div class="page">
       <div class="prof-banner acc-${esc(u.accent || 'blue')}" aria-hidden="true">${u.banner ? `<img src="${esc(u.banner)}" alt="">` : ''}</div>
-      <div class="prof-head with-banner">${avatar(u.display_name, 'lg', u.avatar)}
+      <div class="prof-head with-banner"><span class="av-wrap">${avatar(u.display_name, 'lg', u.avatar)}${presenceDot(u)}</span>
         <div>${u.is_me ? '<p class="eyebrow">Your Channel</p>' : ''}<h1>${esc(u.display_name)}${check(u.verified)}${badge}</h1>
           <div class="handle">@${esc(u.username)}${u.private ? ` <span class="pill">${I.lock} Private</span>` : ''}</div>
           <div class="stats"><span><b>${fmt(u.following_count)}</b> Following</span><span><b>${fmt(u.followers)}</b> Followers</span><span><b>${fmt(u.likes)}</b> Likes</span></div>
@@ -77,6 +102,7 @@
       ${u.locked ? `<div class="locked">${I.lock}<h2>This account is private</h2><p class="muted">Follow @${esc(u.username)} to see their videos. They'll need to accept your request.</p></div>` : `
       <div class="tabs">${tabs.map(([k, n]) => `<a href="#/@${esc(u.username)}${k === 'videos' ? '' : '/' + k}" class="${tab === k ? 'on' : ''}">${n}</a>`).join('')}</div>
       <div id="pgrid"></div>`}</div>`;
+    if ($('#statusBtn')) $('#statusBtn').onclick = () => statusMenu(u);
     if ($('#profMore')) $('#profMore').onclick = () => {
       openModal(`<h2>@${esc(u.username)}</h2><div class="menu">
         <button data-m="mute">${I.mute} ${u.muted ? 'Unmute' : 'Mute'}</button>

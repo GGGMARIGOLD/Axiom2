@@ -58,6 +58,9 @@ bool blocked_between(App& app, int64_t a, int64_t b);
 void notify_mentions(App& app, int64_t actor, const std::string& text, int64_t video_id,
                      const std::vector<int64_t>& skip = {});
 
+// "online", "idle" or "offline" for someone, as others see it (appear-offline shows as offline).
+std::string presence_of(App& app, int64_t user_id);
+
 json post_list(App& app, const std::string& where, int64_t me, int64_t arg, bool admin, int limit);
 
 }  // namespace axiom

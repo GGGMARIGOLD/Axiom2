@@ -187,6 +187,14 @@ void register_create_routes(httplib::Server& svr, App& app) {
   // Uploads stream straight to disk (up to max_upload_mb, 2 GB by default), so long videos never sit in memory.
   // With ffmpeg, the video is processed in the background and appears once it's ready.
   svr.Post("/api/videos", [&](const Request& req, Response& res, const httplib::ContentReader& reader) {
+    // If we answer before reading the whole upload (not signed in, rate limited, too big...), the rest
+    // of the file is still on the connection. Tell the client to close it, or those leftover bytes
+    // would be read as the next request.
+    struct CloseUnlessRead {
+      Response& res;
+      bool read = false;
+      ~CloseUnlessRead() { if (!read) res.set_header("Connection", "close"); }
+    } guard{res};
     auto u = require_user(app, req, res);
     if (!u) return;
     if (!req.is_multipart_form_data()) return send_error(res, 400, "Attach a video file");
@@ -226,6 +234,7 @@ void register_create_routes(httplib::Server& svr, App& app) {
           return true;
         });
     out.close();
+    guard.read = ok && !too_big && !bad;
     std::error_code ec;
     auto fail = [&](int code, const std::string& msg) { fs::remove(tmp, ec); send_error(res, code, msg); };
     if (too_big) return fail(413, "Video is too large (max " + std::to_string(app.cfg.max_upload_mb) + " MB)");
