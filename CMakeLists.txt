@@ -32,6 +32,7 @@ add_executable(axiom-server
   server/src/mail.cpp
   server/src/security.cpp
   server/src/insights.cpp
+  server/src/posts.cpp
   server/src/crypto.cpp
   server/src/db.cpp
 )

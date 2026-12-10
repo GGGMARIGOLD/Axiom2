@@ -334,6 +334,46 @@ def main():
     check("2FA off", fresh.post("/api/me/2fa/disable", json={"password": pw, "code": codes[1]}).status_code == 200)
     check("password alone works again", C(B).s.post(f"{B}/api/auth/login", json={"login": ben, "password": pw}).json().get("ok") is True)
 
+    print("Channel posts")
+    import io
+    try:
+        from PIL import Image
+        buf = io.BytesIO(); Image.new("RGB", (80, 60), (26, 124, 255)).save(buf, "JPEG"); jpg = buf.getvalue()
+    except ImportError:
+        jpg = bytes.fromhex("ffd8ffdb004300" + "01" * 64 + "ffd9")
+    secret = b"Exif\x00\x00POST-GPS-SECRET"
+    jpg = jpg[:2] + b"\xff\xe1" + (len(secret) + 2).to_bytes(2, "big") + secret + jpg[2:]
+    r = A.post("/api/posts", files={"body": (None, f"New merch drop! @{ben}"), "image0": ("a.jpg", jpg, "image/jpeg"),
+                                    "image1": ("b.jpg", jpg, "image/jpeg")})
+    check("post with 2 images", r.status_code == 201, r.text)
+    pid = r.json()["id"]
+    posts = requests.get(f"{B}/api/users/{ann}/posts").json()["posts"]
+    check("post listed on channel", posts and posts[0]["id"] == pid and len(posts[0]["images"]) == 2, posts)
+    img = requests.get(B + posts[0]["images"][0])
+    check("post image served, GPS removed", img.status_code == 200 and b"POST-GPS-SECRET" not in img.content)
+    check("mention in a post notifies", any(n["type"] == "mention" and "merch" in n["text"] for n in Bn.get("/api/notifications").json()["notifications"]))
+    check("text-only post", A.post("/api/posts", files={"body": (None, "just words")}).status_code == 201)
+    check("empty post refused", A.post("/api/posts", files={"body": (None, "  ")}).status_code == 400)
+    check("SVG/non-images refused", A.post("/api/posts", files={"image0": ("x.svg", b"<svg onload=alert(1)>", "image/svg+xml")}).status_code == 415)
+    five = {f"image{i}": (f"{i}.jpg", jpg, "image/jpeg") for i in range(5)}
+    check("max 4 images", A.post("/api/posts", files=five).status_code == 400)
+    check("posting needs CSRF", A.s.post(f"{B}/api/posts", files={"body": (None, "x")}).status_code == 403)
+    r = Bn.post(f"/api/posts/{pid}/like").json()
+    check("like a post", r == {"liked": True, "likes": 1}, r)
+    check("post like notifies", any(n["type"] == "post_like" for n in A.get("/api/notifications").json()["notifications"]))
+    check("others can't delete your post", Bn.delete(f"/api/posts/{pid}").status_code == 403)
+    A.put("/api/me/privacy", {"private": True, "filter_words": ""})
+    check("private account hides posts from strangers", requests.get(f"{B}/api/users/{ann}/posts").json().get("locked") is True)
+    check("accepted followers still see them", len(Bn.get(f"/api/users/{ann}/posts").json()["posts"]) == 2)
+    A.put("/api/me/privacy", {"private": False, "filter_words": ""})
+    D.post(f"/api/users/{ann}/block")
+    check("blocked users can't see posts", D.get(f"/api/users/{ann}/posts").status_code == 404 or
+          D.get(f"/api/users/{ann}/posts").json().get("locked") is True)
+    D.post(f"/api/users/{ann}/block")
+    imgurl = posts[0]["images"][1]
+    check("delete post", A.delete(f"/api/posts/{pid}").status_code == 200)
+    check("its images are removed", requests.get(B + imgurl).status_code == 404)
+
     print("Analytics and announcements")
     an = A.get("/api/me/analytics?days=7").json()
     check("creator analytics", an["totals"]["videos"] >= 5 and len(an["views"]) == 7 and an["totals"]["views"] >= 1, an["totals"])

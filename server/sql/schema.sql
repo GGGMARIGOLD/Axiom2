@@ -194,3 +194,27 @@ CREATE TABLE IF NOT EXISTS recovery_codes (
   code_hash   TEXT    NOT NULL,
   PRIMARY KEY (user_id, code_hash)
 );
+
+-- Channel posts: text updates with up to 4 images, shown on the channel's Posts tab.
+CREATE TABLE IF NOT EXISTS posts (
+  id          INTEGER PRIMARY KEY,
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  body        TEXT    NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_posts_user ON posts(user_id, id);
+
+CREATE TABLE IF NOT EXISTS post_images (
+  id          INTEGER PRIMARY KEY,
+  post_id     INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  file        TEXT    NOT NULL UNIQUE,
+  position    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_post_images_post ON post_images(post_id);
+
+CREATE TABLE IF NOT EXISTS post_likes (
+  user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  post_id     INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE,
+  created_at  INTEGER NOT NULL,
+  PRIMARY KEY (user_id, post_id)
+);

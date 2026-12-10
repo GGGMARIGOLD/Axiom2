@@ -290,6 +290,9 @@ void register_account_routes(httplib::Server& svr, App& app) {
       Stmt p(app.db, "SELECT avatar, banner FROM users WHERE id = ?1");
       p.bi(1, u->id);
       if (p.step()) { files.push_back(p.t(0)); files.push_back(p.t(1)); }
+      Stmt pi(app.db, "SELECT i.file FROM post_images i JOIN posts x ON x.id = i.post_id WHERE x.user_id = ?1");
+      pi.bi(1, u->id);
+      while (pi.step()) files.push_back(pi.t(0));
       Stmt(app.db, "DELETE FROM users WHERE id = ?1").bi(1, u->id).run();  // cascades to everything they own
     }
     for (auto& f : files) remove_media(app, f);

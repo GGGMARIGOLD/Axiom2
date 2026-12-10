@@ -38,6 +38,7 @@ A short-video website in the style of TikTok, built for desktop browsers. People
 - **Inbox:** likes, comments, replies, mentions, comment likes, new followers and follow requests.
 - **Link previews:** links to videos and channels (`/v/123`, `/@name`) show a thumbnail preview in Discord, iMessage and similar apps.
 - **Your Channel:** profile photo and banner (cropped in the browser), bio, website, location and a channel colour.
+- **Posts:** a Posts tab on every channel for text updates with up to 4 images. Images open full size, and posts can be liked. Photos are resized in the browser and stripped of location data.
 - **Verification:** a **blue** checkmark means a verified personal account, and a **gold** checkmark means a verified business account. Users request one, and admins approve it.
 
 **Safety & privacy**
@@ -70,7 +71,7 @@ A short-video website in the style of TikTok, built for desktop browsers. People
 | Crypto | **OpenSSL** (scrypt, SHA-256, HMAC for two-factor codes, secure random) |
 | Email | **libcurl** over SMTP (any provider) |
 | Website | **HTML, CSS, JavaScript**, with no framework and no build step |
-| Tests | **Python**: `tests/test_api.py` and `tests/test_features.py`, 214 checks |
+| Tests | **Python**: `tests/test_api.py` and `tests/test_features.py`, 231 checks |
 | Build & deploy | **CMake**, **Docker**, **Caddy** (automatic HTTPS), **GitHub Actions** |
 
 ## Quick start (local)
@@ -133,7 +134,7 @@ docker compose logs axiom    # shows the owner setup code for @marigold
 ## Tests
 
 ```bash
-make test     # starts throwaway servers and runs all 214 checks
+make test     # starts throwaway servers and runs all 231 checks
 ```
 
 GitHub Actions runs the build, these tests and a Docker build on every push and pull request.
@@ -150,6 +151,7 @@ server/src/      C++ server
   messages.cpp     direct messages and message requests
   security.cpp     email verification, password reset, two-factor sign-in
   insights.cpp     creator and admin analytics, announcement banner
+  posts.cpp        channel posts with images
   account.cpp      notifications, channel customization, devices, account deletion
   admin.cpp        admin panel API
   media.cpp        ffmpeg video processing, image metadata stripping
@@ -157,7 +159,7 @@ server/src/      C++ server
   crypto.cpp       scrypt, SHA-256, TOTP, secure random
 server/sql/      Database schema (built into the binary)
 web/             index.html, style.css, logo and checkmark images, fonts/, vendor/ (QR codes)
-  js/              core.js, player.js, pages.js, studio.js, admin.js, app.js (router)
+  js/              core.js, player.js, pages.js, studio.js, posts.js, admin.js, app.js (router)
 tests/           API, security and feature tests, sample videos
 docs/            GOING-LIVE.md, screenshots
 scripts/         dev.sh (build and run), seed_demo.py (demo content)
@@ -180,6 +182,7 @@ All endpoints are under `/api` and speak JSON. Anything that changes data needs 
   - `GET /users/:username`
   - `POST /users/:username/follow`, `/block`, `/mute`
   - `GET /me/requests`, `POST /me/requests/:username`, `PUT /me/privacy`, `GET /me/blocked`
+- **Posts:** `GET /users/:username/posts`, `GET /posts/:id`, `POST /posts` (multipart: `body`, `image0`–`image3`), `POST /posts/:id/like`, `DELETE /posts/:id`
 - **Collections:** `GET /me/liked`, `/me/saved`, `/me/playlists`, `/users/:username/playlists`; `POST`/`GET`/`PUT`/`DELETE /playlists[/:id]`, `POST /playlists/:id/items`
 - **Messages:** `GET /messages`, `GET`/`POST`/`DELETE /messages/:username`, `POST /messages/:username/accept`
 - **Channel & account:**

@@ -124,6 +124,7 @@ void register_message_routes(httplib::Server& svr, App& app);
 int64_t unread_messages(App& app, int64_t user);
 void register_security_routes(httplib::Server& svr, App& app);
 void register_insight_routes(httplib::Server& svr, App& app);
+void register_post_routes(httplib::Server& svr, App& app);
 void send_email(App& app, const std::string& to, const std::string& subject, const std::string& body);
 void send_verification_email(App& app, const Request& req, int64_t user);
 // The site's public address, for links in emails and previews.

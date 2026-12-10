@@ -64,7 +64,7 @@
     const followBtn = u.following ? '<button class="btn ghost" data-follow="' + esc(u.username) + '">Following</button>'
       : u.requested ? '<button class="btn ghost" data-follow="' + esc(u.username) + '">Requested</button>'
         : '<button class="btn grad" data-follow="' + esc(u.username) + '">Follow</button>';
-    const tabs = [['videos', 'Videos'], ['playlists', 'Playlists']].concat(u.is_me ? [['liked', 'Liked'], ['saved', 'Saved']] : []);
+    const tabs = [['videos', 'Videos'], ['posts', 'Posts'], ['playlists', 'Playlists']].concat(u.is_me ? [['liked', 'Liked'], ['saved', 'Saved']] : []);
     view.innerHTML = `<div class="page">
       <div class="prof-banner acc-${esc(u.accent || 'blue')}" aria-hidden="true">${u.banner ? `<img src="${esc(u.banner)}" alt="">` : ''}</div>
       <div class="prof-head with-banner">${avatar(u.display_name, 'lg', u.avatar)}
@@ -92,6 +92,7 @@
     };
     if (u.locked) return;
     const box = $('#pgrid');
+    if (tab === 'posts') { await AX.renderPosts(box, u); return; }
     if (tab === 'playlists') {
       const { playlists } = await api(`/api/users/${u.username}/playlists`);
       box.innerHTML = (u.is_me ? '<p><button class="btn ghost" id="newPl">+ New playlist</button></p>' : '')
@@ -136,7 +137,7 @@
   const NOTE = {
     like: [I.heart, 'liked your video'], comment: [I.chat, 'commented:'], reply: [I.chat, 'replied to your comment:'],
     mention: ['@', 'mentioned you:'], comment_like: [I.heart, 'liked your comment:'], follow: [I.check, 'started following you'],
-    follow_request: [I.lock, 'asked to follow you'], follow_accept: [I.check, 'accepted your follow request'],
+    follow_request: [I.lock, 'asked to follow you'], post_like: [I.heart, 'liked your post:'], follow_accept: [I.check, 'accepted your follow request'],
   };
   AX.viewInbox = async (view) => {
     if (!AX.me) { view.innerHTML = emptyState(I.bell, 'Sign in to see your inbox', 'Likes, comments, mentions and new followers show up here.', '<button class="btn grad" data-auth="login">Sign in</button>'); return; }

@@ -239,6 +239,7 @@ int main(int argc, char** argv) {
   register_message_routes(svr, app);
   register_security_routes(svr, app);
   register_insight_routes(svr, app);
+  register_post_routes(svr, app);
 
   svr.set_exception_handler([](const Request& req, Response& res, std::exception_ptr ep) {
     try {
