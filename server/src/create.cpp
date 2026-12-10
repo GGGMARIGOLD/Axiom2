@@ -89,9 +89,11 @@ void share_page(Response& res, const std::string& title, const std::string& desc
 
 // ---------- background processing ----------
 namespace {
-std::mutex g_qmu;
-std::condition_variable g_qcv;
-std::deque<std::pair<int64_t, double>> g_jobs;  // video id, thumbnail time
+// Allocated once and never destroyed: the worker threads wait on these until the process exits,
+// and destroying a condition variable that threads are waiting on would hang shutdown.
+std::mutex& g_qmu = *new std::mutex;
+std::condition_variable& g_qcv = *new std::condition_variable;
+std::deque<std::pair<int64_t, double>>& g_jobs = *new std::deque<std::pair<int64_t, double>>;  // video id, thumbnail time
 
 void process_video(App& app, int64_t id, double thumb_at) {
   std::string file, duet_file, sound_file, status, caption;

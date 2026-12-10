@@ -20,7 +20,7 @@ void notify(App& app, int64_t user_id, int64_t actor_id, const std::string& type
            "SELECT 1 FROM blocks WHERE (blocker_id = ?1 AND blocked_id = ?2) OR (blocker_id = ?2 AND blocked_id = ?1)");
   blk.bi(1, user_id).bi(2, actor_id);
   if (blk.step()) return;  // blocked people never reach each other's inbox
-  if (type == "like" || type == "follow" || type == "follow_request" || type == "follow_accept")
+  if (type == "like" || type == "follow" || type == "follow_request" || type == "follow_accept" || type == "repost")
     unnotify(app, user_id, actor_id, type, video_id);  // no duplicates on re-like/re-follow
   Stmt ins(app.db,
            "INSERT INTO notifications (user_id, actor_id, type, video_id, text, created_at) "

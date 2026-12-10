@@ -277,7 +277,10 @@ void register_api_routes(httplib::Server& svr, App& app) {
     if (q.i(0) != u->id) return send_error(res, 403, "Only the creator can edit this video");
     if (b.contains("caption"))
       Stmt(app.db, "UPDATE videos SET caption = ?1 WHERE id = ?2")
-          .bt(1, clean_text(str_field(b, "caption"), 300, true)).bi(2, id).run();
+          .bt(1, clean_text(str_field(b, "caption"), 5000, true)).bi(2, id).run();
+    if (b.contains("title"))
+      Stmt(app.db, "UPDATE videos SET title = ?1 WHERE id = ?2")
+          .bt(1, clean_text(str_field(b, "title"), 100, false)).bi(2, id).run();
     if (b.contains("comments_mode")) {
       auto m = str_field(b, "comments_mode");
       if (m != "everyone" && m != "followers" && m != "off") return send_error(res, 400, "Unknown comment setting");

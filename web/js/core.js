@@ -17,6 +17,7 @@ window.AX = window.AX || {};
     return new Date(ts * 1000).toLocaleDateString();
   };
   const date = (ts) => (ts ? new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '—');
+  const dur = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2, '0')}:${x}` : `${m}:${x}`; };
   const when = (ts) => new Date(ts * 1000).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const hue = (name) => { let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return 'c' + (h % 6); };
   const avatar = (name, size = '', url = '') => (url
@@ -34,6 +35,14 @@ window.AX = window.AX || {};
   };
 
   const I = {
+    repost: '<svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"/></svg>',
+    history: '<svg viewBox="0 0 24 24"><path d="M13 3a9 9 0 1 1-8.5 12h2.2A7 7 0 1 0 6 9.3L8.5 12H2V5.5l2.4 2.4A9 9 0 0 1 13 3zm-1 5h2v4.6l3.5 2.1-1 1.7L12 13.7z"/></svg>',
+    home: '<svg viewBox="0 0 24 24"><path d="M12 3 2 11h3v9h5v-6h4v6h5v-9h3z"/></svg>',
+    shorts: '<svg viewBox="0 0 24 24"><path d="M15.6 2.6a4 4 0 0 1 3.8 6.9l-1.2.7a4 4 0 0 1 .5 7l-6.3 3.7a4 4 0 0 1-4-6.9l1.2-.7a4 4 0 0 1-.5-7zM10 8.5v7l5.5-3.5z"/></svg>',
+    theater: '<svg viewBox="0 0 24 24"><path d="M2 6h20v12H2zm2 2v8h16V8z"/></svg>',
+    poll: '<svg viewBox="0 0 24 24"><path d="M4 4h10v4H4zm0 6h16v4H4zm0 6h7v4H4z"/></svg>',
+    plus: '<svg viewBox="0 0 24 24"><path d="M11 4h2v7h7v2h-7v7h-2v-7H4v-2h7z"/></svg>',
+    keyboard: '<svg viewBox="0 0 24 24"><path d="M2 6h20v12H2zm3 3v2h2V9zm4 0v2h2V9zm4 0v2h2V9zm4 0v2h2V9zM7 13v2h10v-2z"/></svg>',
     heart: '<svg viewBox="0 0 24 24"><path d="M12 21s-8-5.2-8-11.2A4.6 4.6 0 0 1 12 6.6a4.6 4.6 0 0 1 8 3.2C20 15.8 12 21 12 21z"/></svg>',
     chat: '<svg viewBox="0 0 24 24"><path d="M12 3c5 0 9 3.4 9 7.6s-4 7.6-9 7.6c-1 0-2-.1-2.9-.4L4 20l1.3-3.9C3.8 14.7 3 12.8 3 10.6 3 6.4 7 3 12 3z"/></svg>',
     bookmark: '<svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>',
@@ -382,5 +391,5 @@ window.AX = window.AX || {};
     ro.observe(el);
   }
 
-  Object.assign(AX, { $, $$, esc, fmt, ago, date, when, hue, avatar, check, richText, store, I, ApiError, api, loadMe, refreshCounts, paintBadges, needAuth, fail, renderChrome, loadAnnouncement, toast, openModal, closeModal, confirmBox, inputBox, pwField, openAuth, openCropper, describeUA, emptyState, areaChart });
+  Object.assign(AX, { $, $$, esc, fmt, ago, date, when, dur, hue, avatar, check, richText, store, I, ApiError, api, loadMe, refreshCounts, paintBadges, needAuth, fail, renderChrome, loadAnnouncement, toast, openModal, closeModal, confirmBox, inputBox, pwField, openAuth, openCropper, describeUA, emptyState, areaChart });
 }

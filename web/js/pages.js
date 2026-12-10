@@ -46,7 +46,7 @@
     view.innerHTML = '<div class="empty"><p>Loading…</p></div>';
     let u;
     try { u = await api('/api/users/' + encodeURIComponent(username)); } catch {
-      view.innerHTML = emptyState(I.lock, 'This account isn\'t available', 'It doesn\'t exist, has been suspended, or you can\'t view it.', '<a class="btn grad" href="#/">Back to For You</a>');
+      view.innerHTML = emptyState(I.lock, 'This account isn\'t available', 'It doesn\'t exist, has been suspended, or you can\'t view it.', '<a class="btn grad" href="#/">Back to Home</a>');
       return;
     }
     if (u.blocked) {
@@ -64,7 +64,7 @@
     const followBtn = u.following ? '<button class="btn ghost" data-follow="' + esc(u.username) + '">Following</button>'
       : u.requested ? '<button class="btn ghost" data-follow="' + esc(u.username) + '">Requested</button>'
         : '<button class="btn grad" data-follow="' + esc(u.username) + '">Follow</button>';
-    const tabs = [['videos', 'Videos'], ['posts', 'Posts'], ['playlists', 'Playlists']].concat(u.is_me ? [['liked', 'Liked'], ['saved', 'Saved']] : []);
+    const tabs = [['videos', 'Videos'], ['shorts', 'Shorts'], ['posts', 'Posts'], ['playlists', 'Playlists'], ['reposts', 'Reposts']].concat(u.is_me ? [['liked', 'Liked'], ['saved', 'Saved']] : []);
     view.innerHTML = `<div class="page">
       <div class="prof-banner acc-${esc(u.accent || 'blue')}" aria-hidden="true">${u.banner ? `<img src="${esc(u.banner)}" alt="">` : ''}</div>
       <div class="prof-head with-banner">${avatar(u.display_name, 'lg', u.avatar)}
@@ -100,13 +100,34 @@
       if ($('#newPl')) $('#newPl').onclick = async () => { const t = await inputBox({ title: 'New playlist', label: 'Name', ok: 'Create' }); if (!t) return; try { await api('/api/playlists', { method: 'POST', body: { title: t } }); AX.route(); } catch (err) { fail(err); } };
       return;
     }
-    let list = u.videos;
+    if (tab === 'reposts') {
+      const { items } = await api(`/api/users/${u.username}/reposts`);
+      const label = `<p class="rp-label">${I.repost} ${u.is_me ? 'You' : esc(u.display_name)} reposted</p>`;
+      box.innerHTML = items.length ? `<div class="rp-list">${items.map((it) => (it.type === 'post' ? AX.postHtml(it.post, label)
+        : `<div class="rp-vid">${label}${it.video.kind === 'video' ? AX.vcardHtml(it.video) : `<div class="grid one">${AX.tileHtml(it.video)}</div>`}</div>`)).join('')}</div>`
+        : `<p class="muted">${u.is_me ? 'Repost videos and posts you love to share them with your followers. They show up here.' : 'No reposts yet.'}</p>`;
+      items.forEach((it) => { if (it.video) AX.videos.set(String(it.video.id), it.video); });
+      AX.paintPosts(box);
+      return;
+    }
+    if (tab === 'videos') {
+      const long = u.videos.filter((v) => v.kind === 'video');
+      if (long.length) { AX.vgrid(box, long, { showStatus: u.is_me }); return; }
+      if (!u.videos.length || !u.is_me) {
+        box.innerHTML = u.videos.length ? `<p class="muted">No long videos yet. See their <a class="tag" href="#/@${esc(u.username)}/shorts">Shorts</a>.</p>`
+          : `<p class="muted">${u.is_me ? 'You haven\'t posted yet. <a class="tag" href="#/upload">Upload your first video</a>.' : 'No videos yet.'}</p>`;
+        return;
+      }
+      box.innerHTML = '<p class="muted">Videos 3 minutes or longer show up here. Your shorter clips are under <a class="tag" href="#/@' + esc(u.username) + '/shorts">Shorts</a>.</p>';
+      return;
+    }
+    let list = tab === 'shorts' ? u.videos.filter((v) => v.kind !== 'video') : u.videos;
     try {
       if (tab === 'liked' && u.is_me) list = (await api('/api/me/liked')).videos;
       if (tab === 'saved' && u.is_me) list = (await api('/api/me/saved')).videos;
     } catch (err) { fail(err); list = []; }
-    box.innerHTML = list.length ? grid(list, { showStatus: u.is_me, channel: tab === 'videos' })
-      : `<p class="muted">${tab === 'liked' ? 'Videos you like show up here.' : tab === 'saved' ? 'Tap Save on any video to keep it here. Only you can see this.' : u.is_me ? 'You haven\'t posted yet. <a class="tag" href="#/upload">Upload your first video</a>.' : 'No videos yet.'}</p>`;
+    box.innerHTML = list.length ? grid(list, { showStatus: u.is_me, channel: tab === 'shorts' })
+      : `<p class="muted">${tab === 'liked' ? 'Videos you like show up here.' : tab === 'saved' ? 'Tap Save on any video to keep it here. Only you can see this.' : u.is_me ? 'Videos under 3 minutes become Shorts. <a class="tag" href="#/upload">Upload one</a>.' : 'No Shorts yet.'}</p>`;
   };
 
   // ---------- Playlist & sound ----------
@@ -138,6 +159,7 @@
     like: [I.heart, 'liked your video'], comment: [I.chat, 'commented:'], reply: [I.chat, 'replied to your comment:'],
     mention: ['@', 'mentioned you:'], comment_like: [I.heart, 'liked your comment:'], follow: [I.check, 'started following you'],
     follow_request: [I.lock, 'asked to follow you'], post_like: [I.heart, 'liked your post:'], follow_accept: [I.check, 'accepted your follow request'],
+    post_comment: [I.chat, 'commented on your post:'],
   };
   AX.viewInbox = async (view) => {
     if (!AX.me) { view.innerHTML = emptyState(I.bell, 'Sign in to see your inbox', 'Likes, comments, mentions and new followers show up here.', '<button class="btn grad" data-auth="login">Sign in</button>'); return; }
@@ -155,7 +177,7 @@
     }
     const shown = list.filter((n) => n.type !== 'follow_request');
     $('#notes').innerHTML = shown.length ? shown.map((n) => {
-      const [ico, what] = NOTE[n.type] || ['', n.type];
+      const [ico, what] = n.type === 'repost' ? [I.repost, n.video ? 'reposted your video' : 'reposted your post'] : NOTE[n.type] || ['', n.type];
       const who = `<a href="#/@${esc(n.actor.username)}"><b>${esc(n.actor.display_name)}${check(n.actor.verified)}</b></a>`;
       const side = n.video ? `<a class="thumb" href="#/v/${n.video.id}">${n.video.poster ? `<img src="${esc(n.video.poster)}" alt="">` : `<video src="${esc(n.video.url)}#t=0.1" muted preload="metadata"></video>`}</a>`
         : n.type === 'follow' ? `<button class="btn small ${n.following ? 'ghost' : 'grad'}" data-follow="${esc(n.actor.username)}">${n.following ? 'Following' : 'Follow back'}</button>` : '';

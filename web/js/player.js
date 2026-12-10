@@ -49,6 +49,8 @@
       <video src="${esc(v.url)}${v.poster ? '' : '#t=0.1'}" ${v.poster ? `poster="${esc(v.poster)}" preload="none"` : 'preload="metadata"'} muted loop playsinline></video>
       ${channel && v.pinned ? `<span class="tbadge pin">${I.pin} Pinned</span>` : ''}
       ${showStatus && v.status !== 'published' ? `<span class="tbadge">${v.status === 'draft' ? 'Draft' : 'Scheduled'}</span>` : ''}
+      ${v.processing === 1 ? '<span class="tbadge proc">Processing…</span>' : v.processing === 2 ? '<span class="tbadge fail">Processing failed</span>' : ''}
+      ${v.kind === 'video' ? `<span class="tdur">${AX.dur(v.duration)}</span>` : ''}
       <span class="meta"><span class="who">@${esc(v.author ? v.author.username : '')}${v.author ? check(v.author.verified) : ''}</span>
         <span class="stats">${I.eye}${fmt(v.views)}</span></span></a>`;
 
@@ -234,11 +236,13 @@
       <div class="menu">
         <button data-m="playlist">${I.list} Save to playlist</button>
         <a href="#/upload?sound=${v.sound.id}" data-close-modal>${I.note} Use this sound</a>
-        <a href="#/upload?duet=${v.id}" data-close-modal>${I.duet} Duet with this video</a>
+        ${v.kind === 'short' ? `<a href="#/upload?duet=${v.id}" data-close-modal>${I.duet} Duet with this video</a>` : ''}
+        ${!mine && me ? `<button data-m="repost">${I.repost} ${v.reposted ? 'Undo repost' : 'Repost to your channel'}</button>` : ''}
         ${mine ? `
           <button data-m="edit">${I.gear} Edit caption &amp; comments</button>
           <button data-m="pin">${I.pin} ${v.pinned ? 'Unpin from' : 'Pin to'} your channel</button>
-          <button data-m="thumb">${I.film} Change thumbnail</button>
+          <button data-m="thumb">${I.film} Pick a thumbnail frame</button>
+          <button data-m="thumbimg">${I.upload} Upload a thumbnail image</button>
           ${v.status !== 'published' ? `<button data-m="publish">${I.upload} Publish now</button>` : ''}` : `
           <button data-m="report">${I.flag} Report</button>
           ${me ? `<button data-m="mute">${I.mute} Mute @${esc(v.author.username)}</button><button data-m="block" class="danger-txt">${I.block} Block @${esc(v.author.username)}</button>` : ''}`}
@@ -249,6 +253,8 @@
     on('report', () => { closeModal(); report(id); });
     on('edit', () => { closeModal(); editVideo(v); });
     on('thumb', () => { closeModal(); pickThumb(v); });
+    on('thumbimg', () => { closeModal(); AX.uploadThumb(v); });
+    on('repost', () => { closeModal(); AX.toggleRepost(v); });
     on('pin', async () => {
       closeModal();
       try { await api(`/api/videos/${id}`, { method: 'PUT', body: { pinned: !v.pinned } }); v.pinned = !v.pinned; toast(v.pinned ? 'Pinned to your channel' : 'Unpinned'); } catch (err) { fail(err); }
@@ -279,8 +285,11 @@
   }
 
   function editVideo(v) {
+    const long = v.kind === 'video';
     openModal(`<h2>Edit video</h2><form id="evForm">
-      <label class="field"><span>Caption</span><textarea name="caption" rows="3" maxlength="300">${esc(v.caption)}</textarea></label>
+      ${long ? `<label class="field"><span>Title</span><input class="input" name="title" maxlength="100" value="${esc(v.title)}"></label>` : ''}
+      <label class="field"><span>${long ? 'Description' : 'Caption'}</span><textarea name="caption" rows="${long ? 8 : 3}" maxlength="${long ? 5000 : 300}">${esc(v.caption)}</textarea></label>
+      ${long ? '<small class="muted">Add chapters with lines like “0:00 Intro” and “2:15 The good part”.</small>' : ''}
       <label class="field"><span>Who can comment</span><select name="comments_mode">
         <option value="everyone" ${v.comments_mode === 'everyone' ? 'selected' : ''}>Everyone</option>
         <option value="followers" ${v.comments_mode === 'followers' ? 'selected' : ''}>Only followers</option>
@@ -319,7 +328,9 @@
   }
 
   // ---------- comments ----------
-  let cVideo = null, cList = null, cForm = null, replyTo = null;
+  let cVideo = null, cType = 'video', cList = null, cForm = null, replyTo = null;
+  const cUrl = () => `/api/${cType}s/${cVideo}/comments`;
+  const cItem = () => (cType === 'post' ? '/api/post-comments' : '/api/comments');
 
   function commentHtml(c, isReply = false) {
     return `<div class="cm ${isReply ? 'reply' : ''}" data-cid="${c.id}">
@@ -335,10 +346,12 @@
   async function loadComments() {
     cList.innerHTML = '<p class="muted pad">Loading…</p>';
     try {
-      const d = await api(`/api/videos/${cVideo}/comments`);
+      const d = await api(cUrl());
       const n = d.comments.reduce((a, c) => a + 1 + c.replies.length, 0);
       const title = $('#drawerTitle');
       if (title && cList.id === 'drawerBody') title.textContent = `${n} comment${n === 1 ? '' : 's'}`;
+      const lwc = $('#lwCount');
+      if (lwc && cList.id === 'watchList') lwc.textContent = `${fmt(n)} comment${n === 1 ? '' : 's'}`;
       cList.innerHTML = (d.hidden ? `<p class="note-box">${d.hidden} comment${d.hidden === 1 ? ' was' : 's were'} hidden by your word filter.</p>` : '')
         + (d.comments.length ? d.comments.map((c) => commentHtml(c)).join('') : emptyState(I.chat, 'No comments yet', d.can_comment ? 'Start the conversation.' : ''));
       const input = cForm && $('input', cForm);
@@ -357,7 +370,7 @@
       const input = $('input', form), body = input.value.trim();
       if (!body) return;
       try {
-        await api(`/api/videos/${cVideo}/comments`, { method: 'POST', body: { body, parent_id: replyTo || undefined } });
+        await api(cUrl(), { method: 'POST', body: { body, parent_id: replyTo || undefined } });
         input.value = '';
         replyTo = null;
         $('.replying', form) && $('.replying', form).remove();
@@ -368,13 +381,22 @@
   }
 
   function bumpComments(id, d) {
+    if (cType === 'post') {
+      $$(`[data-pcomments="${id}"] span`).forEach((n) => { n.textContent = fmt(Math.max(0, (+n.dataset.n || 0) + d)); n.dataset.n = Math.max(0, (+n.dataset.n || 0) + d); });
+      return;
+    }
     const v = videos.get(String(id));
     if (v) v.comments = Math.max(0, v.comments + d);
     $$(`[data-id="${id}"] [data-act="comment"] .n`).forEach((n) => { n.textContent = fmt(v ? v.comments : 0); });
   }
 
-  AX.openDrawer = (id) => {
-    cVideo = id;
+  AX.mountComments = (list, form, id, type = 'video') => {
+    cVideo = id; cType = type;
+    bindComments(list, form);
+    loadComments();
+  };
+  AX.openDrawer = (id, type = 'video') => {
+    cVideo = id; cType = type;
     bindComments($('#drawerBody'), $('#commentForm'));
     $('#drawer').classList.add('on');
     $('#drawer').setAttribute('aria-hidden', 'false');
@@ -403,13 +425,13 @@
     const cl = t.closest('[data-clike]');
     if (cl) {
       if (needAuth()) return;
-      try { const r = await api(`/api/comments/${cl.dataset.clike}/like`, { method: 'POST' }); cl.classList.toggle('on', r.liked); $('span', cl).textContent = r.likes ? fmt(r.likes) : ''; } catch (err) { fail(err); }
+      try { const r = await api(`${cItem()}/${cl.dataset.clike}/like`, { method: 'POST' }); cl.classList.toggle('on', r.liked); $('span', cl).textContent = r.likes ? fmt(r.likes) : ''; } catch (err) { fail(err); }
       return;
     }
     const del = t.closest('[data-del-comment]');
     if (del) {
       if (!(await confirmBox({ title: 'Delete comment?', text: 'Replies to it are deleted too. This can\'t be undone.', ok: 'Delete', danger: true }))) return;
-      try { await api(`/api/comments/${del.dataset.delComment}`, { method: 'DELETE' }); bumpComments(cVideo, -1); loadComments(); } catch (err) { fail(err); }
+      try { await api(`${cItem()}/${del.dataset.delComment}`, { method: 'DELETE' }); bumpComments(cVideo, -1); loadComments(); } catch (err) { fail(err); }
       return;
     }
 
@@ -455,7 +477,9 @@
 
   // ---------- views ----------
   let feedObserver = null;
+  AX.cleanups = [];
   AX.cleanupPlayer = () => {
+    AX.cleanups.splice(0).forEach((f) => { try { f(); } catch { /* ignore */ } });
     if (feedObserver) { feedObserver.disconnect(); feedObserver = null; }
     activate(null);
     AX.closeDrawer();
@@ -472,7 +496,7 @@
     return s;
   }
 
-  AX.viewFeed = async (view, mode) => {
+  AX.viewFeed = async (view, mode, kind = 'short') => {
     if (mode === 'following' && !AX.me) {
       view.innerHTML = emptyState(I.lock, 'See who you follow', 'Sign in and follow creators to fill this feed with their latest videos.', '<button class="btn grad" data-auth="login">Sign in</button>');
       return;
@@ -496,11 +520,11 @@
       if (loading || done) return;
       loading = true;
       try {
-        const d = await api(`/api/feed?mode=${mode}${cursor ? '&cursor=' + cursor : ''}`);
+        const d = await api(`/api/feed?mode=${mode}&kind=${kind}${cursor ? '&cursor=' + cursor : ''}`);
         if (!d.videos.length && !feed.children.length) {
           view.innerHTML = mode === 'following'
             ? emptyState(I.film, 'Nothing here yet', 'Creators you follow haven\'t posted yet. Find people to follow on Discover.', '<a class="btn grad" href="#/discover">Discover creators</a>')
-            : emptyState(I.film, 'No videos yet', 'Axiom is brand new. Be the first to post a video.', '<a class="btn grad" href="#/upload">Upload a video</a>');
+            : emptyState(I.shorts, 'No Shorts yet', 'Shorts are videos under 3 minutes. Be the first to post one.', '<a class="btn grad" href="#/upload">Upload a Short</a>');
           return;
         }
         for (const v of d.videos) { const el = postEl(v); feed.appendChild(el); feedObserver.observe(el); }
@@ -516,18 +540,29 @@
     view.innerHTML = '<div class="empty"><p>Loading…</p></div>';
     let v;
     try { v = await api(`/api/videos/${id}`); } catch {
-      view.innerHTML = emptyState(I.film, 'Video not available', 'It may have been deleted, or the account is private.', '<a class="btn grad" href="#/">Back to For You</a>');
+      view.innerHTML = emptyState(I.film, 'Video not available', 'It may have been deleted, or the account is private.', '<a class="btn grad" href="#/">Back to Home</a>');
       return;
     }
     videos.set(String(v.id), v);
+    if (v.processing) {
+      view.innerHTML = v.processing === 2
+        ? emptyState(I.film, 'We couldn\'t process this video', 'The file may be damaged or in a format we can\'t read. Try exporting it as MP4 and uploading again.', '<a class="btn grad" href="#/upload">Upload again</a>')
+        : emptyState(I.upload, 'Processing your video…', 'We\'re converting it so it plays smoothly everywhere. Long videos can take a few minutes. This page updates by itself.', '<span class="spinner" aria-hidden="true"></span>');
+      if (v.processing === 1) {
+        const t = setInterval(async () => {
+          try { const n = await api(`/api/videos/${id}`); if (n.processing !== 1) { clearInterval(t); AX.route(); } } catch { clearInterval(t); }
+        }, 3000);
+        AX.cleanups.push(() => clearInterval(t));
+      }
+      return;
+    }
+    if (v.kind === 'video') { await AX.viewLongWatch(view, v); return; }
     view.innerHTML = `<div class="watch">
       <div class="stage" data-id="${v.id}">${v.poster ? '<div class="ambient" aria-hidden="true"></div>' : ''}<div class="post-inner">${AX.playerHtml(v)}${AX.railHtml(v)}</div></div>
       <div class="side-comments"><div class="drawer-head"><b>Comments</b></div><div class="cbody" id="watchList"></div>
         <form class="cform" id="watchForm"><input id="watchInput" maxlength="500" placeholder="Add a comment…" aria-label="Add a comment" autocomplete="off"><button class="btn grad">Post</button></form></div></div>`;
     if (v.poster) $('.stage .ambient').style.backgroundImage = `url("${v.poster.replace(/"/g, '')}")`;
-    cVideo = v.id;
-    bindComments($('#watchList'), $('#watchForm'));
-    loadComments();
+    AX.mountComments($('#watchList'), $('#watchForm'), v.id);
     activate($('.stage video'));
   };
 }

@@ -34,16 +34,17 @@ run: build ## Build and start the site at http://localhost:8080
 
 test: build ## Run all API, security and feature tests against throwaway servers
 	@python3 -c "import requests" 2>/dev/null || pip install --quiet requests
+	@-pkill -f '[a]xiom-server --port 8099 ' 2>/dev/null; pkill -f '[a]xiom-server --port 8098 ' 2>/dev/null; true
 	@rm -rf /tmp/axiom-test && mkdir -p /tmp/axiom-test
 	@./$(BIN) --port 8099 --data /tmp/axiom-test --web web > /tmp/axiom-test.log 2>&1 & echo $$! > /tmp/axiom-test.pid
 	@sleep 1
 	@python3 tests/test_api.py --base http://127.0.0.1:8099 --bin $(BIN) --data /tmp/axiom-test --log /tmp/axiom-test.log; \
-		status=$$?; kill `cat /tmp/axiom-test.pid`; [ $$status -eq 0 ] || exit $$status
+		status=$$?; kill `cat /tmp/axiom-test.pid` 2>/dev/null; pkill -f '[a]xiom-server --port 8099 ' 2>/dev/null; [ $$status -eq 0 ] || exit $$status
 	@rm -rf /tmp/axiom-test2 && mkdir -p /tmp/axiom-test2
 	@./$(BIN) --port 8098 --data /tmp/axiom-test2 --web web > /tmp/axiom-test2.log 2>&1 & echo $$! > /tmp/axiom-test2.pid
 	@sleep 1
 	@python3 tests/test_features.py --base http://127.0.0.1:8098 --log /tmp/axiom-test2.log; \
-		status=$$?; kill `cat /tmp/axiom-test2.pid`; exit $$status
+		status=$$?; kill `cat /tmp/axiom-test2.pid` 2>/dev/null; pkill -f '[a]xiom-server --port 8098 ' 2>/dev/null; exit $$status
 
 seed: ## Add demo accounts and videos to the running site (needs ffmpeg)
 	python3 scripts/seed_demo.py --base http://127.0.0.1:$(PORT)
